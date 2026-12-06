@@ -34,6 +34,10 @@
           <span class="mode-desc">Gabung room wasit</span>
         </button>
       </div>
+
+      <div class="actions" style="justify-content:center; margin-top:16px;">
+        <a href="rules.html" class="btn">📖 Aturan</a>
+      </div>
     </div>
   </section>
 
@@ -102,10 +106,25 @@
           <span class="prompt-reading"></span>
           <span class="prompt-meaning">…</span>
         </div>
+        <!-- Timer besar multiplayer (di-update multi.js tiap 250 ms).
+             Saat solo tidak disentuh → tetap "–". -->
+        <div class="round-timer" id="playerRoundTimer" aria-live="polite">–</div>
+        <!-- Tag sisa kecil; dipakai solo.js & (fallback) multi.js. -->
         <div class="tag" id="remainTag" style="background:#6b4a2a;">SISA<br>–</div>
       </div>
       <div class="scores" id="scores"></div>
     </div>
+
+    <!-- Badge jumlah pemain yang sudah menjawab (khusus multiplayer;
+         multi.js meng-update span bersarang). -->
+    <div class="answer-badge" id="playerAnswerBadge">
+      Menjawab: <span id="playerAnswerCount">0</span> / <span id="playerTotalPlayers">0</span>
+    </div>
+
+    <!-- Area feedback poin (multi.js saat ini memakai toast; elemen
+         disediakan untuk pemakaian masa depan / CSS hook). -->
+    <div class="answer-feedback" id="answerFeedback" hidden></div>
+
     <div class="field" id="field"></div>
 
     <button class="btn btn-leave-fab" id="btnLeaveGame" type="button">Keluar</button>

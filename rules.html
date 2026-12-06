@@ -1,0 +1,275 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Aturan Bermain — 漢字かるた</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@400;500;700;900&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="css/style.css">
+<link rel="stylesheet" href="css/anti-cheat.css">
+<style>
+  /* =========================================================
+     Style khusus halaman Aturan (inline — tidak menambah file CSS).
+     ========================================================= */
+
+  .back-link {
+    display: inline-block;
+    margin-bottom: 16px;
+  }
+
+  .rule-section {
+    margin-bottom: 24px;
+  }
+
+  .rule-section h2 {
+    font-size: 19px;
+    color: #3a2a00;
+    border-bottom: 2px dashed #e3d2ac;
+    padding-bottom: 6px;
+    margin: 0 0 12px;
+  }
+
+  .rule-section p {
+    line-height: 1.7;
+    margin: 0 0 10px;
+  }
+
+  .rule-section ul {
+    padding-left: 22px;
+    margin: 0 0 10px;
+  }
+
+  .rule-section li {
+    line-height: 1.7;
+    margin-bottom: 8px;
+  }
+
+  .rule-section li:last-child {
+    margin-bottom: 0;
+  }
+
+  /* Tabel skor */
+  .score-table {
+    width: 100%;
+    border-collapse: collapse;
+    margin: 8px 0 14px;
+    font-size: 15px;
+  }
+
+  .score-table th,
+  .score-table td {
+    border: 1px solid #e3d2ac;
+    padding: 10px 12px;
+    text-align: left;
+  }
+
+  .score-table thead th {
+    background: #ffcf33;
+    color: #3a2a00;
+    font-weight: 700;
+    text-align: left;
+  }
+
+  .score-table tbody tr:nth-child(even) {
+    background: rgba(255, 207, 51, 0.06);
+  }
+
+  .score-table td.pts {
+    font-weight: 700;
+    text-align: center;
+    width: 80px;
+    white-space: nowrap;
+  }
+
+  .score-table td.pts.pos { color: #1e7d32; }
+  .score-table td.pts.neg { color: #b71c1c; }
+
+  .rule-note {
+    font-size: 14px;
+    color: #6b4a2a;
+    font-style: italic;
+    margin-top: 6px;
+  }
+
+  .landing-footer {
+    margin-top: 32px;
+    text-align: center;
+    font-size: 15px;
+    color: #3a2a00;
+    opacity: 0.85;
+  }
+
+  /* Mobile */
+  @media (max-width: 480px) {
+    .score-table {
+      font-size: 13px;
+    }
+    .score-table th,
+    .score-table td {
+      padding: 8px 8px;
+    }
+    .score-table td.pts {
+      width: 62px;
+      font-size: 13px;
+    }
+    .rule-section h2 {
+      font-size: 17px;
+    }
+    .rule-section li,
+    .rule-section p {
+      line-height: 1.6;
+    }
+  }
+</style>
+</head>
+<body class="landing-body">
+
+<main class="landing">
+  <div class="landing-inner">
+
+    <a href="index.html" class="back-link">← Kembali</a>
+
+    <h1 class="landing-title">Aturan Bermain<small>漢字かるた</small></h1>
+    <p class="landing-subtitle">
+      Pelajari cara main, sistem skor, dan aturan anti-cheat sebelum bertanding.
+    </p>
+
+    <!-- ============ 1. TUJUAN ============ -->
+    <section class="rule-section">
+      <h2>1. Tujuan</h2>
+      <p>
+        Cocokkan arti kata dengan kanji yang tepat secepat mungkin.
+        Setiap ronde menampilkan satu prompt arti; pemain memilih
+        satu kartu kanji dari 20 kartu yang tersedia.
+      </p>
+    </section>
+
+    <!-- ============ 2. MODE SOLO ============ -->
+    <section class="rule-section">
+      <h2>2. Mode Solo</h2>
+      <p>
+        1 pemain vs 3 bot. Bot punya skill acak 0.55–0.9 dan waktu
+        reaksi 20–25 detik. Skor dihitung dari kecepatan &amp; ketepatan.
+      </p>
+    </section>
+
+    <!-- ============ 3. MODE MULTIPLAYER ============ -->
+    <section class="rule-section">
+      <h2>3. Mode Multiplayer</h2>
+      <ul>
+        <li>Setiap ronde berlangsung <strong>15 detik</strong>.</li>
+        <li>
+          <strong>SEMUA pemain</strong> dapat menjawab — ronde
+          <strong>tidak</strong> berhenti saat pemain pertama menjawab.
+        </li>
+        <li>
+          Setiap pemain hanya boleh memilih <strong>satu kartu</strong>
+          per ronde. Setelah memilih, field terkunci sampai ronde
+          berikutnya.
+        </li>
+        <li>
+          Jawaban pemain lain <strong>tidak terlihat</strong> sampai
+          ronde berakhir. Setelah waktu habis, kartu benar akan
+          di-highlight untuk semua pemain.
+        </li>
+        <li>
+          Ronde berakhir saat: <strong>(a)</strong> semua pemain sudah
+          menjawab, <strong>ATAU</strong> <strong>(b)</strong> 15 detik
+          habis.
+        </li>
+        <li>
+          Host bertindak sebagai wasit dan <strong>tidak</strong> ikut
+          bermain.
+        </li>
+      </ul>
+    </section>
+
+    <!-- ============ 4. SISTEM SKOR ============ -->
+    <section class="rule-section">
+      <h2>4. Sistem Skor</h2>
+      <table class="score-table">
+        <thead>
+          <tr>
+            <th>Kondisi</th>
+            <th>Poin</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Benar pertama (paling cepat)</td>
+            <td class="pts pos">+2</td>
+          </tr>
+          <tr>
+            <td>Benar berikutnya (bukan pertama)</td>
+            <td class="pts pos">+1</td>
+          </tr>
+          <tr>
+            <td>Salah</td>
+            <td class="pts neg">−2</td>
+          </tr>
+          <tr>
+            <td>Tidak menjawab sampai waktu habis</td>
+            <td class="pts neg">−1</td>
+          </tr>
+        </tbody>
+      </table>
+      <p class="rule-note">
+        Skor boleh negatif. Jangan takut salah — lebih baik mencoba
+        daripada tidak menjawab.
+      </p>
+    </section>
+
+    <!-- ============ 5. ANTI-CHEAT ============ -->
+    <section class="rule-section">
+      <h2>5. Anti-Cheat</h2>
+      <ul>
+        <li>
+          Sistem menandai aktivitas mencurigakan selama ronde berlangsung:
+          menyalin teks prompt, klik kanan pada prompt, membuka DevTools
+          (F12 / Ctrl+Shift+I / J / C), shortcut print/save, atau
+          berpindah tab.
+        </li>
+        <li>
+          Pelanggaran kategori curang dikenai penalti otomatis
+          <strong>−1 poin</strong>.
+        </li>
+        <li>
+          Tidak ada auto-kick. Host meninjau setiap flag dan dapat
+          mengambil tindakan manual.
+        </li>
+        <li>
+          Sistem ini bersifat <em>deterrent</em>, bukan keamanan absolut.
+          Hormati permainan — keseruan datang dari kejujuran.
+        </li>
+      </ul>
+    </section>
+
+    <!-- ============ 6. TIPS ============ -->
+    <section class="rule-section">
+      <h2>6. Tips</h2>
+      <ul>
+        <li>Baca prompt dengan teliti sebelum mengklik.</li>
+        <li>
+          Jangan terburu-buru — salah menjawab −2, lebih mahal dari
+          menunggu.
+        </li>
+        <li>
+          Perhatikan kanji yang mirip arti (mis. 高い = tinggi/mahal,
+          安い = murah).
+        </li>
+        <li>
+          Di mode multiplayer, jawab cepat untuk memperebutkan +2.
+        </li>
+      </ul>
+    </section>
+
+    <!-- ============ FOOTER ============ -->
+    <p class="landing-footer">Selamat bermain — 頑張って！</p>
+
+  </div>
+</main>
+
+</body>
+</html>

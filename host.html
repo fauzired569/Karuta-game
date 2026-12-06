@@ -19,6 +19,7 @@
   <section id="screen-host-setup" class="screen active">
     <div class="wrap">
       <a href="index.html" class="back-link">← Kembali</a>
+      <a href="rules.html" class="back-link" style="margin-left:12px;">📖 Aturan</a>
       <h1 class="title">漢字かるた<small>WASIT · HOST</small></h1>
       <p class="subtitle">Pilih materi, buat room, lalu bagikan kodenya ke pemain.</p>
 
@@ -74,12 +75,27 @@
           <span class="prompt-reading"></span>
           <span class="prompt-meaning">…</span>
         </div>
+        <div class="round-timer" id="hostRoundTimer" aria-live="polite">15</div>
         <div class="tag" id="hostRemainTag" style="background:#6b4a2a;">SISA<br>–</div>
       </div>
       <div class="scores" id="hostScores"></div>
     </div>
     <div class="host-status" id="hostStatus">Pilih kanji untuk jadi soal…</div>
+    <div class="answer-badge" id="hostAnswerBadge">
+      Menjawab: <span id="hostAnswerCount">0</span> / <span id="hostTotalPlayers">0</span>
+    </div>
     <div class="kanji-picker" id="kanjiPicker"></div>
+
+    <!-- Panel hasil ronde (muncul setelah ronde ditutup) -->
+    <div id="roundResult" class="round-result" hidden>
+      <h3>Hasil Ronde <span id="rrRoundNum">–</span></h3>
+      <p>
+        Kartu benar:
+        <strong id="rrCorrectKanji">–</strong>
+        — <span id="rrCorrectMeaning">–</span>
+      </p>
+      <div id="rrPlayerTable"></div>
+    </div>
 
     <div class="host-game-actions">
       <button class="btn btn-warn" id="btnReviewFlags" type="button" hidden
@@ -87,7 +103,7 @@
         ⚠ Review <span id="flagCount">0</span>
       </button>
       <button class="btn" id="btnFinishGame" type="button"
-              title="Akhiri permainan dan tampilkan hasil akhir">🏁 Akhiri</button>
+              title="Akhiri ronde aktif atau akhiri permainan">⏹ Akhiri Ronde</button>
       <button class="btn btn-danger" id="btnDisbandGame" type="button"
               data-disband title="Bubarkan room — semua pemain dikeluarkan">🚪 Bubar</button>
     </div>

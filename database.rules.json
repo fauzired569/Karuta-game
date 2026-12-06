@@ -57,7 +57,7 @@
               ".validate": "newData.isBoolean()"
             },
             "score": {
-              ".write": "auth != null && (auth.uid === root.child('rooms').child($code).child('meta').child('hostUid').val() || (auth.uid === $uid && data.isNumber() && newData.isNumber() && newData.val() < data.val()))",
+              ".write": "auth != null && (auth.uid === root.child('rooms').child($code).child('meta').child('hostUid').val() || (auth.uid === $uid && data.isNumber() && newData.isNumber() && (newData.val() === data.val() - 2 || newData.val() === data.val() - 1 || newData.val() === data.val() + 1 || newData.val() === data.val() + 2)))",
               ".validate": "newData.isNumber() && newData.val() % 1 === 0"
             },
             "isHost": {
@@ -87,6 +87,9 @@
           "targetReading": {
             ".validate": "newData.isString()"
           },
+          "targetCardId": {
+            ".validate": "newData.isString()"
+          },
           "cards": {
             ".validate": "newData.hasChildren()"
           },
@@ -96,17 +99,25 @@
           "startedAt": {
             ".validate": "newData.isNumber() || newData.val() === null"
           },
+          "totalPlayers": {
+            ".validate": "newData.isNumber() && newData.val() >= 0"
+          },
+          "answerCount": {
+            ".write": "auth != null && auth.uid != null",
+            ".validate": "newData.isNumber() && newData.val() >= 0"
+          },
+          "firstCorrectUid": {
+            ".write": "auth != null && auth.uid != null",
+            ".validate": "newData.isString() || newData.val() === null"
+          },
+          "endedAt": {
+            ".validate": "newData.isNumber() || newData.val() === null"
+          },
           "processed": {
             ".validate": "newData.isBoolean()"
           },
           "expired": {
             ".validate": "newData.isBoolean()"
-          },
-          "winner": {
-            ".write": "auth != null && ((newData.hasChildren(['uid','cardId','round']) && newData.child('uid').val() === auth.uid && newData.child('cardId').val() === root.child('rooms').child($code).child('targetId').val() && newData.child('round').val() === root.child('rooms').child($code).child('currentRound').child('number').val() && !data.exists()) || auth.uid === root.child('rooms').child($code).child('meta').child('hostUid').val())",
-            "uid": { ".validate": "newData.isString()" },
-            "cardId": { ".validate": "newData.isString()" },
-            "round": { ".validate": "newData.isNumber()" }
           }
         },
 
@@ -117,7 +128,7 @@
             ".read": "auth != null && (auth.uid === $uid || auth.uid === root.child('rooms').child($code).child('meta').child('hostUid').val())",
 
             "$roundNumber": {
-              ".write": "auth != null && auth.uid === $uid && !data.exists() && root.child('rooms').child($code).child('meta').child('status').val() === 'playing'",
+              ".write": "auth != null && auth.uid === $uid && !data.exists() && root.child('rooms').child($code).child('meta').child('status').val() === 'playing' && !root.child('rooms').child($code).child('currentRound').child('endedAt').exists()",
               ".validate": "newData.hasChildren(['cardId','correct','at']) && newData.child('cardId').isString() && newData.child('correct').isBoolean() && newData.child('at').isNumber()"
             }
           }
