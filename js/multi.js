@@ -1,16 +1,21 @@
 // js/multi.js — Logika multiplayer: host (wasit) + player, Firebase RTDB v9 modular
 //
-// FITUR BARU (v4):
+// FITUR (v5):
 //   [H1] Host memilih kanji TARGET secara MANUAL per ronde.
 //        Alur: ronde dimulai → picker interaktif muncul di host → host klik
 //        kanji → baru timer 15 detik mulai dan kartu dikirim ke player.
-//        Design lama (random) diganti dengan design karuta asli (wasit baca soal).
 //
-// FIX CRITICAL (v3) — tetap berlaku:
 //   [F1] Semua pengecekan `endedAt` pakai loose equality (`== null` / `!= null`)
 //        karena Firebase mengubah `null` → `undefined` saat write via update().
 //        Tanpa ini, ronde baru dianggap sudah selesai (kartu hijau di awal,
-//        timer 0, klik ditolak). 11 lokasi diperbaiki.
+//        timer 0, klik ditolak). 11 lokasi.
+//
+//   [F2] endRound: guard `picksReadOk`. Jika get(picks) gagal (network /
+//        rules belum deploy), SKIP penalti -1 untuk semua pemain.
+//        Lebih baik under-penalize daripada over-penalize.
+//
+//   [F3] endRound: skip pemain yang join di tengah ronde (tidak di roundPlayers)
+//        agar tidak kena -1 tanpa pernah bisa menjawab.
 
 import { firebaseConfig } from './firebase-config.js';
 import { KANJI, STRUCTURE } from './data.js';
@@ -363,7 +368,7 @@ let hostState = {
   usedTargets: new Set(),
   roundNumber: 0,
   maxRounds: DEFAULT_MAX_ROUNDS,
-  awaitingTargetPick: false,     // [H1] menunggu host pilih target
+  awaitingTargetPick: false,
   roundTimer: null, countdownTimer: null,
   unsubPlayers: null, unsubRound: null, unsubMeta: null, unsubFlags: null,
   flags: {}, playersCache: {}, processedRounds: new Set(),
@@ -806,7 +811,7 @@ function hostRenderActiveRound(round) {
   }
 }
 
-// [H1] Picker interaktif: host klik kanji untuk jadi target ronde berikutnya.
+// [H1] Picker interaktif: host klik kanji untuk jadi target ronde.
 function hostRenderPickerSelectable() {
   const el = document.getElementById('kanjiPicker');
   if (!el) return;
@@ -987,7 +992,6 @@ async function startRound(n) {
   hostState.roundNumber = n;
   hostState.awaitingTargetPick = true;
 
-  // Sembunyikan prompt lama
   const el = document.getElementById('hostMeaning');
   if (el) renderPrompt(el, '', 'Pilih soal…');
 
@@ -1108,24 +1112,42 @@ async function endRound(roundNumber) {
 
   await sleep(ROUND_GRACE_MS);
 
+  // [F2] Baca picks & players SECARA TERPISAH.
+  // Jika picks gagal dibaca (PERMISSION_DENIED / network), skip penalti −1
+  // untuk semua pemain. Lebih baik under-penalize daripada over-penalize.
   let picks = {};
+  let picksReadOk = false;
   let players = hostState.playersCache || {};
-  try {
-    const [picksSnap, playersSnap] = await Promise.all([
-      get(ref(db, `rooms/${code}/picks`)),
-      get(ref(db, `rooms/${code}/players`)),
-    ]);
-    picks = picksSnap.val() || {};
-    players = playersSnap.val() || players;
-  } catch (e) { console.warn('[host] read picks/players gagal:', e); }
 
-  for (const [uid, p] of Object.entries(players)) {
-    if (p.isHost) continue;
-    if (round.roundPlayers && !round.roundPlayers[uid]) continue;
-    const pick = picks?.[uid]?.[roundNumber];
-    if (!pick) {
-      await addScore(code, uid, ROUND_ANSWER_POINTS.TIMEOUT);
+  try {
+    const picksSnap = await get(ref(db, `rooms/${code}/picks`));
+    picks = picksSnap.val() || {};
+    picksReadOk = true;
+  } catch (e) {
+    console.warn('[host] read picks gagal — skip penalti timeout:', e);
+  }
+
+  try {
+    const playersSnap = await get(ref(db, `rooms/${code}/players`));
+    players = playersSnap.val() || players;
+  } catch (e) {
+    console.warn('[host] read players gagal:', e);
+  }
+
+  // [F3] Terapkan −1 untuk pemain tanpa pick di ronde ini.
+  // Skip jika picks tidak terbaca (hindari over-penalize).
+  // Pemain yang join di tengah ronde (tidak di roundPlayers) dikecualikan.
+  if (picksReadOk) {
+    for (const [uid, p] of Object.entries(players)) {
+      if (p.isHost) continue;
+      if (round.roundPlayers && !round.roundPlayers[uid]) continue;
+      const pick = picks?.[uid]?.[roundNumber];
+      if (!pick) {
+        await addScore(code, uid, ROUND_ANSWER_POINTS.TIMEOUT);
+      }
     }
+  } else {
+    console.warn('[host] picks tidak terbaca — penalti timeout ronde ini DILEWATI');
   }
 
   try {
@@ -1246,7 +1268,6 @@ async function finishGame() {
 async function handleFinishClick() {
   if (!hostState.code) return;
 
-  // [H1] Jika sedang menunggu pilih kanji, langsung akhiri game
   if (hostState.awaitingTargetPick) {
     await finishGame();
     return;
@@ -1454,8 +1475,6 @@ function playerWatchRoom() {
 
     if (!round) {
       stopPlayerCountdown();
-      // [H1] Saat host sedang pilih kanji, currentRound null.
-      // Tetap tampilkan screen game dengan status "menunggu soal".
       if (playerState.currentScreen !== 'screen-game') {
         playerShowGame();
       }
@@ -1578,7 +1597,6 @@ function playerRenderGame() {
   const fieldEl = document.getElementById('field') || document.getElementById('cardField');
 
   if (!round) {
-    // [H1] Host sedang pilih kanji — player lihat pesan tunggu.
     renderPrompt(meaningEl, '', 'Menunggu soal dari wasit…');
     if (fieldEl) fieldEl.innerHTML = '<p class="hint">Menunggu wasit memilih kanji…</p>';
     playerRenderScores();
