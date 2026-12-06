@@ -3,16 +3,21 @@
    WAJIB di-load SETELAH css/style.css dan css/anti-cheat.css.
 
    Isi:
-   - .host-game-actions          FAB kontainer (Review / Akhiri / Bubar)
-   - .btn-danger                 tombol destruktif (Bubar saat game)
-   - .card.correct               alias dari .card.found (kartu pemenang)
-   - .btn-kick                   alias dari .kick-btn (tombol kick di lobby)
-   - .book-item / .book-label / .chapter-list / .chapter-label
-                                 alias dari .book / .book-head / .chapters / .chk
-   - #kanjiPicker .pick-card     kartu pilihan soal di layar host
-   - Adjust padding-bottom .kanji-picker untuk 3 tombol FAB
-   - Pulse animation tombol Review
-   - Mobile + reduced-motion tweaks
+   1.  .host-game-actions          FAB kontainer (Review / Akhiri / Bubar)
+   2.  .btn-danger                 tombol destruktif (Bubar saat game)
+   3.  .card.correct               alias dari .card.found (kartu pemenang)
+   4.  .btn-kick                   alias dari .kick-btn (tombol kick di lobby)
+   5.  .book-item / .book-label / .chapter-list / .chapter-label
+   6.  Mobile tweaks
+   7.  Reduced motion
+   8.  #kanjiPicker .pick-card     kartu pilihan soal di layar host
+   9.  .card.wrong                 feedback kartu salah (DEDUPED)
+   10. .round-timer                countdown besar host & player
+   11. .answer-badge               jumlah pemain sudah menjawab
+   12. .answer-feedback            "+2 poin" / "−2 poin" / "Terlambat"
+   13. .round-result               panel hasil ronde (host)
+   14. Mobile tweaks (elemen baru)
+   15. Reduced motion (timer)
 */
 
 /* =========================================================
@@ -264,7 +269,9 @@
 #kanjiPicker .pick-card.is-used {
   opacity: .35;
   pointer-events: none;
-   /* =========================================================
+}
+
+/* =========================================================
    9. FEEDBACK "SUDAH MEMILIH" — kartu salah / terkunci
    =========================================================
    Kartu yang dipilih pemain salah ditandai merah.
@@ -287,30 +294,209 @@
   75%      { transform: translateX(3px); }
 }
 
-/* Kartu yang sudah dipilih pemain (benar) — hijau, sudah ada di .correct */
-
 @media (prefers-reduced-motion: reduce) {
   .card.wrong { animation: none; }
 }
+
 /* =========================================================
-   9. FEEDBACK "SUDAH MEMILIH" — kartu salah / terkunci
+   10. ROUND TIMER — countdown besar di host & player
    ========================================================= */
 
-.card.wrong {
-  border-color: #c62828 !important;
-  background: linear-gradient(180deg, #ffe5e5, #f5b6b6) !important;
-  box-shadow: 0 0 0 4px rgba(198, 40, 40, 0.3), 0 4px 0 rgba(90, 18, 18, .4) !important;
-  pointer-events: none;
-  cursor: default;
-  animation: card-shake 0.35s ease-in-out;
+.round-timer {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 64px;
+  height: 56px;
+  padding: 0 12px;
+  border-radius: 12px;
+  background: #3a2a00;
+  color: #ffcf33;
+  font-family: 'Noto Sans JP', monospace;
+  font-size: 28px;
+  font-weight: 900;
+  letter-spacing: 0.02em;
+  line-height: 1;
+  box-shadow: 0 4px 0 rgba(0,0,0,.3);
+  transition: background .2s, color .2s, transform .2s;
+}
+.round-timer.warn {
+  background: #b71c1c;
+  color: #fff;
+  animation: timer-pulse .8s ease-in-out infinite;
+}
+@keyframes timer-pulse {
+  0%, 100% { transform: scale(1); }
+  50%      { transform: scale(1.06); }
 }
 
-@keyframes card-shake {
-  0%, 100% { transform: translateX(0); }
-  25%      { transform: translateX(-3px); }
-  75%      { transform: translateX(3px); }
+/* =========================================================
+   11. ANSWER BADGE — jumlah pemain yang sudah menjawab
+   ========================================================= */
+
+.answer-badge {
+  display: inline-block;
+  margin: 8px auto;
+  padding: 6px 14px;
+  border-radius: 999px;
+  background: #fffaf0;
+  border: 2px solid #e3d2ac;
+  color: #3a2a00;
+  font-size: 13px;
+  font-weight: 700;
 }
+.answer-badge #hostAnswerCount,
+.answer-badge #playerAnswerCount {
+  color: #b71c1c;
+  font-weight: 900;
+}
+
+/* =========================================================
+   12. ANSWER FEEDBACK — "+2 poin" / "−2 poin" / "Terlambat"
+   ========================================================= */
+
+.answer-feedback {
+  display: block;
+  margin: 12px auto;
+  padding: 10px 18px;
+  border-radius: 12px;
+  font-size: 18px;
+  font-weight: 900;
+  text-align: center;
+  max-width: 90vw;
+  box-shadow: 0 2px 0 rgba(0,0,0,.15);
+}
+.answer-feedback.feedback-positive {
+  background: #ddffe9;
+  color: #1b5e20;
+  border: 2px solid #2f7d4f;
+}
+.answer-feedback.feedback-negative {
+  background: #ffe5e5;
+  color: #b71c1c;
+  border: 2px solid #c62828;
+}
+.answer-feedback[hidden] { display: none; }
+
+/* =========================================================
+   13. PANEL HASIL RONDE (host)
+   =========================================================
+   multi.js mengisi #rrPlayerTable dengan <table class="rr-table">
+   (bukan grid .rr-row / .rr-cell). Blok di bawah menyediakan
+   styling untuk keduanya: grid rules sesuai kontrak CSS, plus
+   fallback .rr-table agar tabel hasil dari multi.js tampil rapi.
+   ========================================================= */
+
+.round-result {
+  margin: 16px auto;
+  padding: 16px 18px;
+  max-width: 720px;
+  background: #fff8e7;
+  border: 3px solid #e3d2ac;
+  border-radius: 14px;
+  box-shadow: 0 6px 0 rgba(0,0,0,.15);
+}
+.round-result[hidden] { display: none; }
+.round-result h3 {
+  margin: 0 0 8px;
+  color: #3a2a00;
+  font-size: 18px;
+  border-bottom: 2px dashed #e3d2ac;
+  padding-bottom: 6px;
+}
+.round-result p {
+  margin: 0 0 12px;
+  color: #5a4a30;
+  font-size: 14px;
+}
+.round-result #rrCorrectKanji {
+  font-size: 22px;
+  color: #b71c1c;
+}
+
+/* Kontrak grid (jika markup di masa depan memakai .rr-row/.rr-cell) */
+#rrPlayerTable {
+  display: grid;
+  grid-template-columns: 1fr auto auto auto;
+  gap: 4px 12px;
+  font-size: 13px;
+}
+#rrPlayerTable .rr-row {
+  display: contents;
+}
+#rrPlayerTable .rr-head {
+  font-weight: 900;
+  color: #3a2a00;
+  border-bottom: 2px solid #e3d2ac;
+  padding-bottom: 4px;
+}
+#rrPlayerTable .rr-cell {
+  padding: 4px 0;
+  border-bottom: 1px solid rgba(0,0,0,.06);
+}
+#rrPlayerTable .rr-points-pos { color: #2f7d4f; font-weight: 900; }
+#rrPlayerTable .rr-points-neg { color: #b71c1c; font-weight: 900; }
+#rrPlayerTable .rr-points-zero{ color: #6a5a40; font-weight: 700; }
+
+/* Fallback nyata: <table class="rr-table"> yang dirender multi.js */
+#rrPlayerTable .rr-table {
+  width: 100%;
+  border-collapse: collapse;
+  margin-top: 6px;
+  font-size: 13px;
+}
+#rrPlayerTable .rr-table th,
+#rrPlayerTable .rr-table td {
+  padding: 6px 8px;
+  border-bottom: 1px solid rgba(0,0,0,.08);
+  text-align: left;
+}
+#rrPlayerTable .rr-table thead th {
+  background: #fff0cf;
+  color: #3a2a00;
+  font-weight: 900;
+  border-bottom: 2px solid #e3d2ac;
+}
+#rrPlayerTable .rr-table tr.negative td {
+  color: #b71c1c;
+}
+
+/* =========================================================
+   14. MOBILE TWEAKS untuk elemen baru
+   ========================================================= */
+
+@media (max-width: 480px) {
+  .round-timer {
+    min-width: 52px;
+    height: 46px;
+    font-size: 22px;
+  }
+  .answer-feedback {
+    font-size: 16px;
+    padding: 8px 14px;
+  }
+  #rrPlayerTable {
+    grid-template-columns: 1fr auto auto auto;
+    font-size: 12px;
+    gap: 3px 8px;
+  }
+  #rrPlayerTable .rr-table {
+    font-size: 12px;
+  }
+  #rrPlayerTable .rr-table th,
+  #rrPlayerTable .rr-table td {
+    padding: 5px 6px;
+  }
+  .round-result {
+    padding: 12px 12px;
+    margin: 12px 8px;
+  }
+}
+
+/* =========================================================
+   15. REDUCED MOTION untuk timer
+   ========================================================= */
 
 @media (prefers-reduced-motion: reduce) {
-  .card.wrong { animation: none; }
+  .round-timer.warn { animation: none; }
 }
