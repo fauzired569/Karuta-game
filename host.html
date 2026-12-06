@@ -21,15 +21,27 @@
       <a href="index.html" class="back-link">← Kembali</a>
       <a href="rules.html" class="back-link" style="margin-left:12px;">📖 Aturan</a>
       <h1 class="title">漢字かるた<small>WASIT · HOST</small></h1>
-      <p class="subtitle">Pilih materi, buat room, lalu bagikan kodenya ke pemain.</p>
+      <p class="subtitle">Pilih materi, atur jumlah ronde, buat room, lalu bagikan kodenya.</p>
 
       <div id="poolSection">
         <div id="bookList"></div>
+
         <div class="max-players-config">
           <label for="maxPlayersInput">Maksimal Pemain (2–15)</label>
           <input type="number" id="maxPlayersInput" min="2" max="15"
                  value="8" inputmode="numeric">
         </div>
+
+        <div class="max-players-config">
+          <label for="maxRoundsInput">Jumlah Ronde (1–50)</label>
+          <input type="number" id="maxRoundsInput" min="1" max="50"
+                 value="20" inputmode="numeric">
+          <p class="hint" id="roundsEstimate"
+             style="margin-top:6px;font-size:12px;color:#6b4a2a;">
+            Perkiraan durasi: — (20 ronde × 15 detik + jeda)
+          </p>
+        </div>
+
         <div class="actions">
           <button class="btn" id="btnAll" type="button">Pilih Semua</button>
           <button class="btn" id="btnNone" type="button">Kosongkan</button>
@@ -56,7 +68,8 @@
       <div class="lobby-info">
         <h3>Pemain (<span id="hostPlayerCount">0</span> / <span id="hostMaxPlayers">8</span>)</h3>
         <ul class="lobby-list" id="hostPlayerList"></ul>
-        <p class="hint">Butuh minimal 2 pemain untuk memulai.</p>
+        <p class="hint">Butuh minimal 2 pemain untuk memulai.
+          Target: <strong id="hostLobbyRounds">–</strong> ronde.</p>
       </div>
 
       <div class="actions" style="justify-content:center;">
