@@ -1,12 +1,22 @@
 // js/multi.js — Logika multiplayer: host (wasit) + player, Firebase RTDB v9 modular
 // Self-contained — TIDAK mem-import penalty.js (logika penalti inline).
 //
-// Changelog:
-//   [+] Satu pemilihan per ronde: pick ditulis ke Firebase picks/{uid}/{round},
-//       rules !data.exists() menjamin 1 write per pemain per ronde.
-//   [+] Kartu salah ditandai merah (.wrong), field terkunci sampai ronde baru.
-//   [+] Reconnect / refresh: pick dibaca ulang dari Firebase & field tetap terkunci.
-//   [+] Play Again: picks: null di-wipe, cache lokal direset otomatis.
+// SIKLUS RONDE BARU: semua pemain menjawab; host menutup ronde setelah
+// answerCount >= totalPlayers atau timer 15 detik habis.
+// Skor: benar pertama +2, benar berikutnya +1, salah −2, tidak menjawab −1.
+// Skor boleh negatif — JANGAN clamp ke 0.
+//
+// REVISI (integrasi dengan host.html baru):
+//   [R1] hostRenderRemainTag kini juga update #hostRoundTimer (timer besar).
+//   [R2] updateHostAnswerBadge mendukung span bersarang
+//        #hostAnswerCount & #hostTotalPlayers (fallback ke textContent).
+//   [R3] updatePlayerAnswerBadge mendukung span bersarang
+//        #playerAnswerCount & #playerTotalPlayers (fallback textContent).
+//   [R4] hostRenderRoundResult mengisi elemen spesifik
+//        #rrRoundNum, #rrCorrectKanji, #rrCorrectMeaning, #rrPlayerTable
+//        (tidak overwrite innerHTML panel) + hostHideRoundResult() helper.
+//   [R5] startPlayerCountdown juga update #playerRemainTag (jika ada)
+//        di samping #playerRoundTimer / #roundTimer.
 
 import { firebaseConfig } from './firebase-config.js';
 import { KANJI, STRUCTURE } from './data.js';
@@ -29,11 +39,13 @@ const MAX_PLAYERS        = 15;
 const FIELD_SIZE         = 20;
 const MIN_POOL           = 8;
 const ROUND_TIMEOUT_MS   = 15000;
+const ROUND_GRACE_MS     = 500;
 const NEXT_ROUND_DELAY   = 2500;
 const ROOM_CODE_LEN      = 4;
 const ROOM_CODE_CHARS    = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const SESSION_KEY        = 'karuta_session_v1';
 const SESSION_TTL_MS     = 6 * 60 * 60 * 1000;
+const ROUND_ANSWER_POINTS = { FIRST: 2, NEXT: 1, WRONG: -2, TIMEOUT: -1 };
 
 // =========================================================
 // PENALTY (inline)
@@ -54,7 +66,6 @@ async function applyPenalty(dbArg, code, uid, amount = PENALTY_PER_FLAG) {
   if (!dbArg || !code || !uid) return { committed: false, newScore: null };
   const delta = Math.abs(Number(amount) || 0);
   if (delta <= 0) return { committed: false, newScore: null };
-
   const scoreRef = ref(dbArg, `rooms/${code}/players/${uid}/score`);
   try {
     const result = await runTransaction(scoreRef, (current) => {
@@ -68,6 +79,27 @@ async function applyPenalty(dbArg, code, uid, amount = PENALTY_PER_FLAG) {
     };
   } catch (err) {
     console.warn('[penalty] transaction gagal:', err);
+    return { committed: false, newScore: null };
+  }
+}
+
+async function addScore(code, uid, delta) {
+  if (!code || !uid || !Number.isFinite(delta) || delta === 0) {
+    return { committed: false, newScore: null };
+  }
+  const scoreRef = ref(db, `rooms/${code}/players/${uid}/score`);
+  try {
+    const res = await runTransaction(scoreRef, (cur) => {
+      const base = (typeof cur === 'number') ? cur : 0;
+      return base + delta;
+    });
+    const raw = res.snapshot.val();
+    return {
+      committed: !!res.committed,
+      newScore: typeof raw === 'number' ? raw : null,
+    };
+  } catch (err) {
+    console.warn('[score] transaction gagal:', err);
     return { committed: false, newScore: null };
   }
 }
@@ -108,6 +140,11 @@ function shuffle(arr) {
   return a;
 }
 
+function sample(arr, n) {
+  const s = shuffle(arr);
+  return s.slice(0, Math.max(0, Math.min(n, s.length)));
+}
+
 function genRoomCode() {
   let s = '';
   for (let i = 0; i < ROOM_CODE_LEN; i++) {
@@ -143,6 +180,10 @@ function getReading(card) {
   if (typeof card.yomi    === 'string' && card.yomi)    return card.yomi;
   if (Array.isArray(card.reading) && card.reading.length) return card.reading.join('、');
   return '';
+}
+
+function sleep(ms) {
+  return new Promise(r => setTimeout(r, Math.max(0, Number(ms) || 0)));
 }
 
 // =========================================================
@@ -181,36 +222,62 @@ function renderScores(el, players, myUidArg, flags = {}) {
   }).join('');
 }
 
-function renderField(fieldEl, cardIds) {
+function renderField(fieldEl, cardIds, cardsData) {
   if (!fieldEl) return;
   fieldEl.innerHTML = '';
   const ordered = shuffle(cardIds || []);
   ordered.forEach((id, i) => {
-    const card = KANJI.find(k => k.id === id);
+    const card = (cardsData && cardsData[id]) || KANJI.find(k => k.id === id);
     if (!card) return;
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'card';
-    if (card.kanji.length >= 4) btn.classList.add('len-xl');
-    else if (card.kanji.length >= 3) btn.classList.add('len-lg');
+    const kanji = card.kanji || '';
+    if (kanji.length >= 4) btn.classList.add('len-xl');
+    else if (kanji.length >= 3) btn.classList.add('len-lg');
     btn.dataset.id = id;
     btn.style.animationDelay = (i * 18) + 'ms';
-    btn.innerHTML = `<span class="kanji">${escHtml(card.kanji)}</span>`;
+    btn.innerHTML = `<span class="kanji">${escHtml(kanji)}</span>`;
     fieldEl.appendChild(btn);
   });
 }
 
+function lockField(fieldEl, pick) {
+  if (!fieldEl) return;
+  fieldEl.querySelectorAll('.card').forEach(card => {
+    card.disabled = true;
+    if (pick && card.dataset.id === pick.cardId) {
+      if (pick.correct) card.classList.add('correct');
+      else              card.classList.add('wrong');
+    }
+  });
+}
+
+function lockAllCards(fieldEl) {
+  if (!fieldEl) return;
+  fieldEl.querySelectorAll('.card').forEach(c => { c.disabled = true; });
+}
+
+function highlightCorrectCard(fieldEl, targetCardId) {
+  if (!fieldEl) return;
+  fieldEl.querySelectorAll('.card').forEach(c => {
+    c.disabled = true;
+    if (c.dataset.id === targetCardId) c.classList.add('correct');
+  });
+}
+
 // =========================================================
-// PLAYER STATE (PATCH A — picks & picksFetching)
+// Session
 // =========================================================
 let playerState = {
   code: null, uid: null, name: '', isHost: false,
   currentRound: null, players: {}, settings: null,
-  lastCardsKey: null, lastRoundNumber: 0, clickedThisRound: false,
+  lastRoundNumber: 0, lastCardsKey: null, clickedThisRound: false,
   currentScreen: null, metaStatus: 'lobby',
-  picks: {},            // { [roundNumber]: { cardId, correct, at } }
-  picksFetching: {},    // { [roundNumber]: true } — guard fetch ganda
+  picks: {},
   unsub: [], antiCheat: null,
+  countdownTimer: null,
+  roundEndedShown: null,
 };
 
 function saveSession() {
@@ -232,7 +299,7 @@ function readSession() {
 }
 
 // =========================================================
-// Flag reporting + penalti otomatis
+// Flag reporting (player → Firebase + penalti otomatis)
 // =========================================================
 async function reportPlayerFlag(type, extra = {}) {
   const code = playerState.code;
@@ -262,11 +329,14 @@ async function reportPlayerFlag(type, extra = {}) {
 // =========================================================
 let hostState = {
   code: null, uid: null, pool: [], used: new Set(),
-  roundNumber: 0, roundTimer: null,
+  roundNumber: 0,
+  roundTimer: null, countdownTimer: null,
   unsubPlayers: null, unsubRound: null, unsubMeta: null, unsubFlags: null,
   flags: {}, playersCache: {}, processedRounds: new Set(),
   currentRound: null, metaStatus: 'lobby', maxPlayers: 8,
   finished: false, settings: null, _pendingPool: [],
+  roundEnded: false, forceFinish: false,
+  currentScreen: null,
 };
 
 function hostCleanup() {
@@ -274,11 +344,13 @@ function hostCleanup() {
   if (hostState.unsubRound)   try { hostState.unsubRound();   } catch {}
   if (hostState.unsubMeta)    try { hostState.unsubMeta();    } catch {}
   if (hostState.unsubFlags)   try { hostState.unsubFlags();   } catch {}
-  if (hostState.roundTimer) clearTimeout(hostState.roundTimer);
+  if (hostState.roundTimer)   clearTimeout(hostState.roundTimer);
+  if (hostState.countdownTimer) clearInterval(hostState.countdownTimer);
 
   hostState.code = null; hostState.uid = null;
   hostState.pool = []; hostState.used = new Set();
   hostState.roundNumber = 0; hostState.roundTimer = null;
+  hostState.countdownTimer = null;
   hostState.unsubPlayers = null; hostState.unsubRound = null;
   hostState.unsubMeta = null; hostState.unsubFlags = null;
   hostState.flags = {}; hostState.playersCache = {};
@@ -286,6 +358,8 @@ function hostCleanup() {
   hostState.currentRound = null; hostState.metaStatus = 'lobby';
   hostState.finished = false; hostState.settings = null;
   hostState._pendingPool = [];
+  hostState.roundEnded = false; hostState.forceFinish = false;
+  hostState.currentScreen = null;
 }
 
 // =========================================================
@@ -295,9 +369,9 @@ function poolIdsFromSettings(settings) {
   const raw = settings?.pool;
   if (!raw) return [];
   let ids;
-  if (Array.isArray(raw))              ids = raw;
-  else if (typeof raw === 'object')    ids = Object.values(raw);
-  else                                 return [];
+  if (Array.isArray(raw))           ids = raw;
+  else if (typeof raw === 'object') ids = Object.values(raw);
+  else                              return [];
   const seen = new Set();
   return ids.filter(id => {
     if (typeof id !== 'string' || seen.has(id)) return false;
@@ -308,7 +382,6 @@ function poolIdsFromSettings(settings) {
 
 async function loadPoolFromSettings(code) {
   if (!code) throw new Error('loadPoolFromSettings: code kosong');
-
   let settings = hostState.settings;
   if (!settings) {
     const snap = await get(ref(db, `rooms/${code}/settings`));
@@ -321,7 +394,6 @@ async function loadPoolFromSettings(code) {
     console.warn('[host] pool kosong — fallback ke seluruh KANJI');
     ids = KANJI.map(k => k.id);
   }
-
   hostState.pool = ids;
   const poolSet = new Set(ids);
   hostState.used = new Set([...(hostState.used || [])].filter(id => poolSet.has(id)));
@@ -337,7 +409,6 @@ function hostRenderBookList() {
   if (!el) { console.error('[host] #bookList tidak ditemukan'); return; }
 
   if (!STRUCTURE || Object.keys(STRUCTURE).length === 0) {
-    console.error('[host] STRUCTURE kosong — data.js bermasalah');
     el.innerHTML = '<p class="hint" style="color:#b71c1c">Data kanji tidak tersedia.</p>';
     return;
   }
@@ -397,13 +468,10 @@ function hostUpdatePool() {
   const checked = [...document.querySelectorAll('#bookList .chapter-label input:checked')];
   const pool = buildPool([], checked.map(c => c.value));
   hostState._pendingPool = pool.map(k => k.id);
-
   const info = document.getElementById('poolInfo');
   if (info) info.textContent = `${pool.length} kanji`;
-
   const btnCreate = document.getElementById('btnCreateRoom');
   if (btnCreate) btnCreate.disabled = pool.length < MIN_POOL;
-
   console.info('[host] pool update:', pool.length, 'kanji terpilih');
 }
 
@@ -453,9 +521,12 @@ async function hostCreateRoom(poolIds, maxPlayers = 8) {
   hostState.metaStatus = 'lobby';
   hostState.finished = false;
   hostState.settings = { pool: poolIds.slice() };
+  hostState.roundEnded = false;
+  hostState.forceFinish = false;
 
   hostWatchPlayers();
   hostWatchMeta();
+  hostWatchRound();
   hostWatchFlags();
 
   const roomInfoEl = document.getElementById('roomInfo');
@@ -533,15 +604,40 @@ function hostWatchMeta() {
 }
 
 function hostWatchRound() {
+  if (hostState.unsubRound) try { hostState.unsubRound(); } catch {}
   const roundRef = ref(db, `rooms/${hostState.code}/currentRound`);
   hostState.unsubRound = onValue(roundRef, (snap) => {
     const round = snap.val();
+    const prev = hostState.currentRound;
     hostState.currentRound = round;
-    if (!round) { hostRenderRemainTag(null); return; }
-    hostRenderRemainTag(round.remaining);
-    if (round.winner && !round.processed && !hostState.processedRounds.has(round.number)) {
-      hostProcessWinner(round);
+
+    if (!round) {
+      hostRenderRemainTag(null);
+      updateHostAnswerBadge(null);
+      return;
     }
+
+    updateHostAnswerBadge(round);
+
+    if (!prev || prev.number !== round.number) {
+      hostRenderActiveRound(round);
+      startHostCountdown();
+    }
+
+    if (round.endedAt !== null) {
+      stopHostCountdown();
+      hostRenderRemainTag(0);
+    }
+
+    // Early-end: semua pemain sudah menjawab
+    if (!hostState.roundEnded
+        && round.endedAt === null
+        && (round.totalPlayers || 0) > 0
+        && (round.answerCount || 0) >= (round.totalPlayers || 0)) {
+      endRound(round.number);
+    }
+
+    updateFinishButton();
   });
 }
 
@@ -561,9 +657,10 @@ function hostWatchFlags() {
 }
 
 // =========================================================
-// HOST — Screens
+// HOST — Screens & UI
 // =========================================================
 function hostShowLobby() {
+  hostState.currentScreen = 'screen-host-lobby';
   showScreen('screen-host-lobby');
   const roomEl = document.getElementById('hostRoomCode');
   if (roomEl) roomEl.textContent = hostState.code || '----';
@@ -572,15 +669,18 @@ function hostShowLobby() {
 }
 
 function hostShowGame() {
+  hostState.currentScreen = 'screen-host-game';
   showScreen('screen-host-game');
+  hostHideRoundResult(); // [R4] jaga-jaga saat kembali dari result
   hostRenderPicker();
   hostRenderScores();
-  hostRenderRemainTag(hostState.currentRound?.remaining ?? null);
   const statusEl = document.getElementById('hostStatus');
-  if (statusEl) statusEl.textContent = 'Pilih kanji untuk jadi soal…';
+  if (statusEl) statusEl.textContent = 'Ronde berjalan — menunggu jawaban…';
+  updateFinishButton();
 }
 
 function hostShowResult() {
+  hostState.currentScreen = 'screen-host-result';
   showScreen('screen-host-result');
   hostRenderResult();
 }
@@ -588,14 +688,51 @@ function hostShowResult() {
 function hostRenderPrompt(card) {
   const el = document.getElementById('hostMeaning');
   if (!el) return;
-  renderPrompt(el, getReading(card), card.meaning);
+  renderPrompt(el, getReading(card), card?.meaning);
 }
 
+// [R1] Update kedua elemen timer sekaligus.
 function hostRenderRemainTag(remaining) {
-  const el = document.getElementById('hostRemainTag');
-  if (!el) return;
   const val = (remaining === null || remaining === undefined) ? '–' : remaining;
-  el.innerHTML = `SISA<br>${val}`;
+  const tagEl = document.getElementById('hostRemainTag');
+  if (tagEl) tagEl.innerHTML = `SISA<br>${val}`;
+  const timerEl = document.getElementById('hostRoundTimer');
+  if (timerEl) timerEl.textContent = String(val);
+}
+
+// [R2] Dukung span bersarang #hostAnswerCount & #hostTotalPlayers.
+function updateHostAnswerBadge(round) {
+  const container = document.getElementById('hostAnswerBadge');
+  if (!container) return;
+
+  if (!round) {
+    const cEl = document.getElementById('hostAnswerCount');
+    const tEl = document.getElementById('hostTotalPlayers');
+    if (cEl && tEl) {
+      cEl.textContent = '0';
+      tEl.textContent = '0';
+    } else {
+      container.textContent = '';
+    }
+    return;
+  }
+
+  const cEl = document.getElementById('hostAnswerCount');
+  const tEl = document.getElementById('hostTotalPlayers');
+  if (cEl && tEl) {
+    cEl.textContent = String(round.answerCount || 0);
+    tEl.textContent = String(round.totalPlayers || 0);
+  } else {
+    container.textContent =
+      `Menjawab: ${round.answerCount || 0} / ${round.totalPlayers || 0}`;
+  }
+}
+
+function updateFinishButton() {
+  const btn = document.getElementById('btnFinishGame');
+  if (!btn) return;
+  const active = hostState.currentRound && hostState.currentRound.endedAt === null;
+  btn.textContent = active ? '⏹ Akhiri Ronde' : '🏁 Akhiri Game';
 }
 
 function hostRenderScores() {
@@ -604,39 +741,79 @@ function hostRenderScores() {
   renderScores(el, hostState.playersCache, hostState.uid, hostState.flags);
 }
 
+function hostRenderActiveRound(round) {
+  if (!round) return;
+  const target = KANJI.find(k => k.id === round.targetCardId);
+  if (target) hostRenderPrompt(target);
+  hostRenderPicker();
+  const statusEl = document.getElementById('hostStatus');
+  if (statusEl) statusEl.textContent = 'Ronde berjalan — menunggu jawaban…';
+}
+
 function hostRenderPicker() {
   const el = document.getElementById('kanjiPicker');
-  if (!el) { console.error('[host] #kanjiPicker tidak ditemukan'); return; }
-
+  if (!el) return;
   const pool = hostState.pool || [];
   const used = hostState.used || new Set();
-  const available = pool.filter(id => !used.has(id));
 
-  console.info('[host] render picker:', available.length, '/', pool.length, 'kanji tersedia');
-
-  if (available.length === 0) {
-    el.innerHTML = '<p class="hint">Tidak ada kanji tersisa. Klik Akhiri untuk selesai.</p>';
-    el.onclick = null;
+  if (pool.length === 0) {
+    el.innerHTML = '<p class="hint">Pool kosong.</p>';
     return;
   }
 
-  el.innerHTML = available.map(id => {
+  el.innerHTML = pool.map(id => {
     const card = KANJI.find(k => k.id === id);
     if (!card) return '';
+    const isUsed = used.has(id);
     return `
-      <button type="button" class="pick-card" data-id="${escHtml(id)}">
+      <div class="pick-card ${isUsed ? 'is-used' : ''}" data-id="${escHtml(id)}">
         <span class="kanji">${escHtml(card.kanji)}</span>
         <span class="pick-meaning">${escHtml(card.meaning || '')}</span>
-      </button>
+      </div>
     `;
   }).join('');
+}
 
-  el.onclick = (e) => {
-    const btn = e.target.closest('.pick-card');
-    if (!btn || !el.contains(btn)) return;
-    const id = btn.dataset.id;
-    if (id) hostPickTarget(id);
+function hostRenderResult() {
+  const el = document.getElementById('hostResultList');
+  if (!el) return;
+  const list = Object.entries(hostState.playersCache || {})
+    .filter(([_, p]) => !p.isHost)
+    .sort((a, b) => (Number(b[1].score) || 0) - (Number(a[1].score) || 0));
+  el.innerHTML = list.map(([uid, p], i) => {
+    const score = Number(p.score) || 0;
+    const medal = i === 0 ? '🥇' : i === 1 ? '🥈' : i === 2 ? '🥉' : `${i + 1}.`;
+    return `
+      <div class="result-row ${score < 0 ? 'negative' : ''}">
+        <span class="rank">${medal}</span>
+        <span class="name">${escHtml(p.name || '?')}</span>
+        <span class="pts ${score < 0 ? 'negative' : ''}">${score}</span>
+      </div>`;
+  }).join('');
+}
+
+// =========================================================
+// HOST — Countdown
+// =========================================================
+function startHostCountdown() {
+  stopHostCountdown();
+  const r = hostState.currentRound;
+  if (!r || r.endedAt !== null) return;
+  const tick = () => {
+    const elapsed = Date.now() - r.startedAt;
+    const remainingSec = Math.max(0, Math.ceil((ROUND_TIMEOUT_MS - elapsed) / 1000));
+    hostRenderRemainTag(remainingSec);
+    if (remainingSec <= 0) stopHostCountdown();
   };
+  tick();
+  hostState.countdownTimer = setInterval(tick, 250);
+}
+
+function stopHostCountdown() {
+  if (hostState.countdownTimer) {
+    clearInterval(hostState.countdownTimer);
+    hostState.countdownTimer = null;
+  }
 }
 
 // =========================================================
@@ -661,11 +838,21 @@ async function hostStartGame() {
   hostState.processedRounds = new Set();
   hostState.finished = false;
   hostState.currentRound = null;
+  hostState.roundEnded = false;
+  hostState.forceFinish = false;
+
+  const updates = {
+    'meta/status': 'playing',
+    'meta/startedAt': Date.now(),
+    'currentRound': null,
+    'picks': null,
+  };
+  Object.entries(hostState.playersCache || {}).forEach(([uid, p]) => {
+    if (!p.isHost) updates[`players/${uid}/score`] = 0;
+  });
 
   try {
-    await update(ref(db, `rooms/${hostState.code}/meta`), {
-      status: 'playing', startedAt: Date.now(),
-    });
+    await update(ref(db, `rooms/${hostState.code}`), updates);
   } catch (e) {
     console.error(e);
     toast('Gagal memulai permainan.');
@@ -673,136 +860,234 @@ async function hostStartGame() {
   }
   hostState.metaStatus = 'playing';
 
-  hostWatchRound();
   hostShowGame();
+  await startRound(1);
 }
 
-async function hostPickTarget(id) {
-  if (!hostState.code) return;
-  if (!hostState.pool.includes(id)) { toast('Kanji tidak ada di pool!'); return; }
-  if (hostState.used.has(id)) { toast('Kanji sudah dipakai.'); return; }
+async function startRound(n) {
+  if (!hostState.code || hostState.finished) return;
 
-  const cur = hostState.currentRound;
-  if (cur && !cur.processed && !cur.expired && !cur.winner) {
-    toast('Selesaikan ronde berjalan dulu.');
+  hostHideRoundResult(); // [R4] pastikan panel hasil ronde lama tertutup
+
+  hostState.roundEnded = false;
+  hostState.roundNumber = n;
+
+  const available = (hostState.pool || []).filter(id => !hostState.used.has(id));
+  if (available.length < MIN_POOL) {
+    console.info('[host] kanji habis — mengakhiri permainan.');
+    await finishGame();
     return;
   }
 
-  const target = KANJI.find(k => k.id === id);
-  if (!target) return;
+  const targetId = sample(available, 1)[0];
+  const target = KANJI.find(k => k.id === targetId);
+  if (!target) { toast('Data kanji target tidak ditemukan.'); return; }
 
-  hostState.used.add(id);
-  hostState.roundNumber += 1;
+  const distractorPool = available.filter(id => id !== targetId);
+  const distractorIds = sample(distractorPool, Math.min(FIELD_SIZE - 1, distractorPool.length));
 
-  const others = hostState.pool.filter(x => x !== id && !hostState.used.has(x));
-  const distractors = shuffle(others).slice(0, Math.min(FIELD_SIZE - 1, others.length));
-  const fieldIds = shuffle([id, ...distractors]);
+  const allIds = shuffle([targetId, ...distractorIds]);
+  const cards = {};
+  for (const id of allIds) {
+    const k = KANJI.find(x => x.id === id);
+    if (!k) continue;
+    cards[id] = { kanji: k.kanji, meaning: k.meaning || '' };
+  }
+
+  // Snapshot pemain untuk ronde ini — mid-round joiners TIDAK dihitung.
+  const playersNow = hostState.playersCache || {};
+  const roundPlayers = {};
+  let totalPlayers = 0;
+  for (const [uid, p] of Object.entries(playersNow)) {
+    if (!p.isHost) { roundPlayers[uid] = true; totalPlayers++; }
+  }
 
   const round = {
-    number: hostState.roundNumber,
-    targetMeaning: target.meaning,
+    number: n,
+    targetMeaning: target.meaning || '',
     targetReading: getReading(target),
-    cards: fieldIds,
-    remaining: fieldIds.length,
+    targetCardId: targetId,
+    cards,
     startedAt: Date.now(),
+    totalPlayers,
+    roundPlayers,
+    answerCount: 0,
+    firstCorrectUid: null,
+    endedAt: null,
     processed: false,
-    expired: false,
+    remaining: 15,
   };
+
+  hostState.used.add(targetId);
+  distractorIds.forEach(id => hostState.used.add(id));
 
   try {
     await update(ref(db, `rooms/${hostState.code}`), {
-      targetId: id, currentRound: round,
+      targetId: targetId,
+      currentRound: round,
     });
   } catch (e) {
     console.error(e);
-    hostState.used.delete(id);
-    hostState.roundNumber -= 1;
+    hostState.used.delete(targetId);
+    distractorIds.forEach(id => hostState.used.delete(id));
     toast('Gagal memulai ronde: ' + (e.message || ''));
     return;
   }
 
-  hostRenderPrompt(target);
-  hostRenderPicker();
-  hostRenderRemainTag(fieldIds.length);
-
-  const statusEl = document.getElementById('hostStatus');
-  if (statusEl) statusEl.textContent = 'Ronde berjalan — menunggu pemenang…';
+  hostRenderActiveRound(round);
+  startHostCountdown();
 
   if (hostState.roundTimer) clearTimeout(hostState.roundTimer);
-  hostState.roundTimer = setTimeout(hostTimeoutRound, ROUND_TIMEOUT_MS);
+  const expectedNumber = n;
+  hostState.roundTimer = setTimeout(() => {
+    if (hostState.currentRound && hostState.currentRound.number === expectedNumber) {
+      endRound(expectedNumber);
+    }
+  }, ROUND_TIMEOUT_MS);
 }
 
-async function hostProcessWinner(round) {
-  if (!round?.winner?.uid) return;
-  if (hostState.processedRounds.has(round.number)) return;
-  hostState.processedRounds.add(round.number);
+async function endRound(roundNumber) {
+  if (!hostState.code) return;
+  if (hostState.roundEnded) return;
 
-  if (hostState.roundTimer) { clearTimeout(hostState.roundTimer); hostState.roundTimer = null; }
-
-  const winnerUid = round.winner.uid;
-  const scoreRef = ref(db, `rooms/${hostState.code}/players/${winnerUid}/score`);
-  try {
-    await runTransaction(scoreRef, (cur) => (typeof cur === 'number' ? cur : 0) + 1);
-  } catch (e) { console.warn('[host] score tx:', e); }
-
-  try {
-    await update(ref(db, `rooms/${hostState.code}/currentRound`), {
-      processed: true, remaining: 0,
-    });
-  } catch (e) { console.warn('[host] mark processed:', e); }
-
-  const winnerName = hostState.playersCache[winnerUid]?.name || '?';
-  toast(`🎉 ${winnerName} mendapat 1 poin!`);
-  const statusEl = document.getElementById('hostStatus');
-  if (statusEl) statusEl.textContent = `Pemenang: ${winnerName}. Pilih kanji berikutnya.`;
-
-  const remaining = hostState.pool.filter(x => !hostState.used.has(x));
-  if (remaining.length === 0) setTimeout(hostFinishGame, NEXT_ROUND_DELAY);
-}
-
-async function hostTimeoutRound() {
   const round = hostState.currentRound;
-  if (!round) return;
-  if (round.processed || round.winner) return;
-  if (hostState.processedRounds.has(round.number)) return;
-  hostState.processedRounds.add(round.number);
+  if (!round || round.number !== roundNumber) return;
+  if (round.endedAt !== null) return;
+
+  hostState.roundEnded = true;
+  if (hostState.roundTimer) { clearTimeout(hostState.roundTimer); hostState.roundTimer = null; }
+  stopHostCountdown();
+
+  const code = hostState.code;
+  const now = Date.now();
 
   try {
-    await update(ref(db, `rooms/${hostState.code}/currentRound`), {
-      expired: true, processed: true, remaining: 0,
-    });
-  } catch (e) { console.warn('[host] timeout:', e); }
+    await update(ref(db, `rooms/${code}/currentRound`), { endedAt: now });
+  } catch (e) { console.warn('[host] set endedAt gagal:', e); }
 
-  toast('⏱ Waktu habis!');
-  const statusEl = document.getElementById('hostStatus');
-  if (statusEl) statusEl.textContent = 'Waktu habis. Pilih kanji berikutnya.';
+  await sleep(ROUND_GRACE_MS);
 
-  const remaining = hostState.pool.filter(x => !hostState.used.has(x));
-  if (remaining.length === 0) setTimeout(hostFinishGame, NEXT_ROUND_DELAY);
+  let picks = {};
+  let players = hostState.playersCache || {};
+  try {
+    const [picksSnap, playersSnap] = await Promise.all([
+      get(ref(db, `rooms/${code}/picks`)),
+      get(ref(db, `rooms/${code}/players`)),
+    ]);
+    picks = picksSnap.val() || {};
+    players = playersSnap.val() || players;
+  } catch (e) { console.warn('[host] read picks/players gagal:', e); }
+
+  // Terapkan −1 untuk pemain tanpa pick di ronde ini.
+  for (const [uid, p] of Object.entries(players)) {
+    if (p.isHost) continue;
+    const pick = picks?.[uid]?.[roundNumber];
+    if (!pick) {
+      await addScore(code, uid, ROUND_ANSWER_POINTS.TIMEOUT);
+    }
+  }
+
+  try {
+    await update(ref(db, `rooms/${code}/currentRound`), { processed: true });
+  } catch (e) { console.warn('[host] set processed gagal:', e); }
+
+  hostRenderRoundResult(round, picks, players);
+
+  if (hostState.forceFinish) {
+    hostState.forceFinish = false;
+    await finishGame();
+    return;
+  }
+
+  await sleep(NEXT_ROUND_DELAY);
+
+  if (hostState.finished) return;
+
+  const remaining = (hostState.pool || []).filter(id => !hostState.used.has(id));
+  if (remaining.length < MIN_POOL) {
+    await finishGame();
+  } else {
+    await startRound(roundNumber + 1);
+  }
 }
 
-function hostRenderResult() {
-  const el = document.getElementById('hostResultList');
-  if (!el) return;
-  const list = Object.entries(hostState.playersCache || {})
-    .filter(([_, p]) => !p.isHost)
-    .sort((a, b) => (Number(b[1].score) || 0) - (Number(a[1].score) || 0));
-  el.innerHTML = list.map(([uid, p], i) => {
-    const score = Number(p.score) || 0;
-    const medal = i === 0 ? '🥇' : i === 1 ? '🥈' : i === 2 ? '🥉' : `${i + 1}.`;
-    return `
-      <div class="result-row ${score < 0 ? 'negative' : ''}">
-        <span class="rank">${medal}</span>
-        <span class="name">${escHtml(p.name || '?')}</span>
-        <span class="pts ${score < 0 ? 'negative' : ''}">${score}</span>
-      </div>`;
-  }).join('');
+// [R4] Isi elemen spesifik di host.html; jangan overwrite innerHTML panel.
+function hostRenderRoundResult(round, picks, players) {
+  const panel = document.getElementById('roundResult');
+  if (!panel) return;
+
+  const roundNum = round.number;
+  const firstUid = round.firstCorrectUid;
+  const target = round.cards?.[round.targetCardId]
+              || KANJI.find(k => k.id === round.targetCardId);
+
+  const rrNum     = document.getElementById('rrRoundNum');
+  const rrKanji   = document.getElementById('rrCorrectKanji');
+  const rrMeaning = document.getElementById('rrCorrectMeaning');
+  const rrTable   = document.getElementById('rrPlayerTable');
+
+  if (rrNum)     rrNum.textContent     = String(roundNum);
+  if (rrKanji)   rrKanji.textContent   = target?.kanji   || '?';
+  if (rrMeaning) rrMeaning.textContent = target?.meaning || '';
+
+  if (rrTable) {
+    const rows = [];
+    for (const [uid, p] of Object.entries(players || {})) {
+      if (p.isHost) continue;
+      const pick = picks?.[uid]?.[roundNum];
+      let answerText, points;
+      if (!pick) {
+        answerText = '— tidak menjawab';
+        points = ROUND_ANSWER_POINTS.TIMEOUT;
+      } else if (pick.correct) {
+        const card = round.cards?.[pick.cardId];
+        answerText = `✓ ${card?.kanji || pick.cardId}`;
+        points = (uid === firstUid)
+          ? ROUND_ANSWER_POINTS.FIRST
+          : ROUND_ANSWER_POINTS.NEXT;
+      } else {
+        const card = round.cards?.[pick.cardId];
+        answerText = `✗ ${card?.kanji || pick.cardId}`;
+        points = ROUND_ANSWER_POINTS.WRONG;
+      }
+      rows.push({
+        uid, name: p.name || '?', answerText, points,
+        score: Number(p.score) || 0,
+      });
+    }
+    rows.sort((a, b) => b.score - a.score);
+
+    rrTable.innerHTML = `
+      <table class="rr-table">
+        <thead><tr>
+          <th>Nama</th><th>Jawaban</th><th>Poin</th><th>Skor</th>
+        </tr></thead>
+        <tbody>
+          ${rows.map(r => `
+            <tr class="${r.points < 0 ? 'negative' : ''}">
+              <td>${escHtml(r.name)}</td>
+              <td>${escHtml(r.answerText)}</td>
+              <td>${r.points > 0 ? '+' : ''}${r.points}</td>
+              <td>${r.score}</td>
+            </tr>
+          `).join('')}
+        </tbody>
+      </table>`;
+  }
+
+  panel.hidden = false;
 }
 
-async function hostFinishGame() {
+function hostHideRoundResult() {
+  const panel = document.getElementById('roundResult');
+  if (panel) panel.hidden = true;
+}
+
+async function finishGame() {
   if (!hostState.code) return;
   hostState.finished = true;
   if (hostState.roundTimer) { clearTimeout(hostState.roundTimer); hostState.roundTimer = null; }
+  stopHostCountdown();
   try {
     await update(ref(db, `rooms/${hostState.code}/meta`), { status: 'finished' });
   } catch (e) { console.warn('[host] finish:', e); }
@@ -810,22 +1095,35 @@ async function hostFinishGame() {
   hostShowResult();
 }
 
-// PATCH F — hostPlayAgain menambahkan 'picks': null
+async function handleFinishClick() {
+  if (!hostState.code) return;
+  const round = hostState.currentRound;
+  if (round && round.endedAt === null) {
+    hostState.forceFinish = true;
+    await endRound(round.number);
+  } else {
+    await finishGame();
+  }
+}
+
 async function hostPlayAgain() {
   if (!hostState.code) return;
   hostState.used = new Set();
   hostState.roundNumber = 0;
-  hostState.processedRounds = new Set();
   hostState.finished = false;
   hostState.currentRound = null;
+  hostState.roundEnded = false;
+  hostState.forceFinish = false;
   if (hostState.roundTimer) { clearTimeout(hostState.roundTimer); hostState.roundTimer = null; }
+  stopHostCountdown();
+  hostHideRoundResult();
 
   const updates = {
-    'meta/status': 'lobby',
-    'meta/startedAt': null,
+    'meta/status': 'playing',
+    'meta/startedAt': Date.now(),
     'currentRound': null,
     'targetId': null,
-    'picks': null,        // ← WAJIB: wipe semua pick agar game baru bisa dimainkan
+    'picks': null,
   };
   Object.entries(hostState.playersCache || {}).forEach(([uid, p]) => {
     if (!p.isHost) updates[`players/${uid}/score`] = 0;
@@ -838,16 +1136,15 @@ async function hostPlayAgain() {
     toast('Gagal reset permainan.');
     return;
   }
-  hostState.metaStatus = 'lobby';
-  hostShowLobby();
+  hostState.metaStatus = 'playing';
+  hostShowGame();
+  await startRound(1);
 }
 
 async function hostDisband() {
   const code = hostState.code;
   hostCleanup();
-  if (code) {
-    try { await remove(ref(db, `rooms/${code}`)); } catch (e) { console.warn(e); }
-  }
+  if (code) { try { await remove(ref(db, `rooms/${code}`)); } catch (e) { console.warn(e); } }
   location.href = 'index.html';
 }
 
@@ -925,7 +1222,7 @@ async function playerJoinRoom(rawCode, rawName) {
   playerState.lastCardsKey = null;
   playerState.clickedThisRound = false;
   playerState.picks = {};
-  playerState.picksFetching = {};
+  playerState.roundEndedShown = null;
 
   saveSession();
 
@@ -943,11 +1240,11 @@ async function playerJoinRoom(rawCode, rawName) {
       getContext: () => ({ code: playerState.code, round: playerState.currentRound?.number }),
       isRoundActive: () => {
         const r = playerState.currentRound;
-        return !!(r && !r.processed && !r.expired);
+        return !!(r && r.endedAt === null && Date.now() < r.startedAt + ROUND_TIMEOUT_MS);
       },
     });
+    playerState.antiCheat.start();
   }
-  playerState.antiCheat.start();
 
   playerWatchRoom();
 }
@@ -966,14 +1263,12 @@ function playerWatchRoom() {
     const prev = playerState.metaStatus;
     playerState.metaStatus = meta.status;
 
-    // Transisi finished → lobby = host reset permainan (Play Again).
-    // Wipe cache pick lokal agar ronde baru bisa dipilih kembali.
-    if (meta.status === 'lobby' && prev === 'finished') {
+    if (prev === 'finished' && meta.status !== 'finished') {
       playerState.picks = {};
-      playerState.picksFetching = {};
       playerState.lastRoundNumber = 0;
       playerState.lastCardsKey = null;
       playerState.clickedThisRound = false;
+      playerState.roundEndedShown = null;
     }
 
     if (meta.status === 'finished') playerShowResult();
@@ -993,20 +1288,61 @@ function playerWatchRoom() {
 
   playerState.unsub.push(onValue(ref(db, `rooms/${code}/currentRound`), (snap) => {
     const round = snap.val();
+    const prev = playerState.currentRound;
     playerState.currentRound = round;
-    if (round) {
-      if (playerState.metaStatus === 'finished') playerShowResult();
-      else { playerShowGame(); playerRenderGame(); }
-    } else if (playerState.currentScreen === 'screen-game') {
-      playerShowLobby();
+
+    if (!round) {
+      stopPlayerCountdown();
+      if (playerState.currentScreen === 'screen-game') playerShowLobby();
+      return;
     }
+
+    const isNewRound = !prev || prev.number !== round.number;
+    if (isNewRound) {
+      playerState.lastRoundNumber = round.number;
+      playerState.lastCardsKey = null;
+      playerState.clickedThisRound = false;
+      playerState.roundEndedShown = null;
+      if (round.number === 1) playerState.picks = {};
+    }
+
+    if (playerState.metaStatus === 'finished') {
+      playerShowResult();
+    } else {
+      playerShowGame();
+      playerRenderGame();
+    }
+
+    if (round.endedAt === null) {
+      startPlayerCountdown();
+    } else {
+      stopPlayerCountdown();
+      if (playerState.roundEndedShown !== round.number) {
+        playerState.roundEndedShown = round.number;
+        showRoundEnded(round);
+      }
+    }
+
+    updatePlayerAnswerBadge(round);
+  }));
+
+  playerState.unsub.push(onValue(ref(db, `rooms/${code}/picks/${myUid}`), (snap) => {
+    const allPicks = snap.val() || {};
+    playerState.picks = allPicks;
+    const round = playerState.currentRound;
+    if (!round) return;
+    const pick = allPicks[round.number];
+    if (!pick) return;
+    const fieldEl = document.getElementById('field') || document.getElementById('cardField');
+    playerState.clickedThisRound = true;
+    lockField(fieldEl, pick);
   }));
 
   playerShowLobby();
 }
 
 // =========================================================
-// PLAYER — Screens
+// PLAYER — Screens & UI
 // =========================================================
 function playerShowScreen(id) { showScreen(id); playerState.currentScreen = id; }
 
@@ -1034,14 +1370,26 @@ function playerShowJoinForm({ prefilledRoom = null } = {}) {
   }
 }
 
-function playerShowLobby() { playerShowScreen('screen-multi-lobby'); playerRenderLobby(); }
+function playerShowLobby() {
+  if (playerState.currentScreen !== 'screen-multi-lobby') {
+    stopPlayerCountdown();
+  }
+  playerShowScreen('screen-multi-lobby');
+  playerRenderLobby();
+}
+
 function playerShowGame() {
   if (playerState.currentScreen !== 'screen-game') {
     playerShowScreen('screen-game');
     playerState.lastCardsKey = null;
   }
 }
-function playerShowResult() { playerShowScreen('screen-result'); playerRenderResult(); }
+
+function playerShowResult() {
+  stopPlayerCountdown();
+  playerShowScreen('screen-result');
+  playerRenderResult();
+}
 
 function playerRenderLobby() {
   const roomEl = document.getElementById('lobbyCode');
@@ -1059,26 +1407,9 @@ function playerRenderLobby() {
   }
 }
 
-// =========================================================
-// PATCH B — Helper lock field setelah pick
-// =========================================================
-function lockFieldAfterPick(fieldEl, pick) {
-  if (!fieldEl || !pick) return;
-  fieldEl.querySelectorAll('.card').forEach(card => {
-    card.disabled = true;
-    if (card.dataset.id === pick.cardId) {
-      if (pick.correct) card.classList.add('correct');
-      else              card.classList.add('wrong');
-    }
-  });
-}
-
-// =========================================================
-// PATCH D — playerRenderGame dengan fetch pick & lock
-// =========================================================
 function playerRenderGame() {
   const round = playerState.currentRound;
-  const meaningEl = document.getElementById('meaning');
+  const meaningEl = document.getElementById('meaning') || document.getElementById('prompt');
   const fieldEl = document.getElementById('field') || document.getElementById('cardField');
 
   if (!round) {
@@ -1088,55 +1419,26 @@ function playerRenderGame() {
     return;
   }
 
-  if (playerState.lastRoundNumber !== round.number) {
-    playerState.lastRoundNumber = round.number;
-    playerState.clickedThisRound = false;
-    playerState.lastCardsKey = null;
-    playerState.picksFetching = {};   // reset guard fetch untuk ronde baru
-    // playerState.picks TIDAK direset — biar pick ronde lama tetap konsisten
-  }
-
   renderPrompt(meaningEl, round.targetReading, round.targetMeaning);
 
-  const cardsKey = (round.cards || []).join(',');
+  const cardIds = Object.keys(round.cards || {});
+  const cardsKey = cardIds.join(',');
   if (cardsKey !== playerState.lastCardsKey) {
     playerState.lastCardsKey = cardsKey;
-    renderField(fieldEl, round.cards || []);
+    renderField(fieldEl, cardIds, round.cards);
     wireFieldClicks();
   }
 
   playerRenderScores();
 
-  const rn = round.number;
-  const cached = playerState.picks[rn];
-
-  if (cached) {
-    // Sudah pernah memilih → lock & highlight
+  const pick = playerState.picks[round.number];
+  if (pick) {
     playerState.clickedThisRound = true;
-    lockFieldAfterPick(fieldEl, cached);
-  } else if (!playerState.picksFetching[rn] && !round.winner && !round.processed && !round.expired) {
-    // Fetch pick dari Firebase SEKALI per ronde (untuk survive refresh / multi-tab)
-    playerState.picksFetching[rn] = true;
-    get(ref(db, `rooms/${playerState.code}/picks/${myUid}/${rn}`))
-      .then(snap => {
-        const val = snap.val();
-        if (val) {
-          playerState.picks[rn] = val;
-          if (playerState.currentRound?.number === rn) {
-            playerRenderGame();   // re-render dengan pick terkunci
-          }
-        }
-      })
-      .catch(e => console.warn('[pick] fetch failed:', e));
+    lockField(fieldEl, pick);
   }
 
-  if (round.winner) {
-    highlightWinnerCard(round.winner.cardId);
-  } else if (round.processed || round.expired) {
-    // Ronde selesai tanpa winner (timeout) — lock semua kartu
-    if (fieldEl) {
-      fieldEl.querySelectorAll('.card').forEach(c => { c.disabled = true; });
-    }
+  if (round.endedAt !== null) {
+    highlightCorrectCard(fieldEl, round.targetCardId);
   }
 }
 
@@ -1164,6 +1466,81 @@ function playerRenderResult() {
   }).join('');
 }
 
+// [R3] Dukung span bersarang #playerAnswerCount & #playerTotalPlayers.
+function updatePlayerAnswerBadge(round) {
+  const container = document.getElementById('playerAnswerBadge');
+  if (!container) return;
+
+  if (!round) {
+    const cEl = document.getElementById('playerAnswerCount');
+    const tEl = document.getElementById('playerTotalPlayers');
+    if (cEl && tEl) { cEl.textContent = '0'; tEl.textContent = '0'; }
+    else container.textContent = '';
+    return;
+  }
+
+  const cEl = document.getElementById('playerAnswerCount');
+  const tEl = document.getElementById('playerTotalPlayers');
+  if (cEl && tEl) {
+    cEl.textContent = String(round.answerCount || 0);
+    tEl.textContent = String(round.totalPlayers || 0);
+  } else {
+    container.textContent =
+      `Menjawab: ${round.answerCount || 0} / ${round.totalPlayers || 0}`;
+  }
+}
+
+// =========================================================
+// PLAYER — Countdown
+// =========================================================
+// [R5] Update big timer (#playerRoundTimer / #roundTimer) DAN tag kecil
+//      (#playerRemainTag) jika ada di markup.
+function startPlayerCountdown() {
+  stopPlayerCountdown();
+  const r = playerState.currentRound;
+  if (!r || r.endedAt !== null) return;
+  const tick = () => {
+    const elapsed = Date.now() - r.startedAt;
+    const remainingSec = Math.max(0, Math.ceil((ROUND_TIMEOUT_MS - elapsed) / 1000));
+
+    const bigEl = document.getElementById('playerRoundTimer')
+              || document.getElementById('roundTimer');
+    if (bigEl) bigEl.textContent = String(remainingSec);
+
+    const tagEl = document.getElementById('playerRemainTag');
+    if (tagEl) tagEl.innerHTML = `SISA<br>${remainingSec}`;
+
+    if (remainingSec <= 0) {
+      stopPlayerCountdown();
+      const fieldEl = document.getElementById('field') || document.getElementById('cardField');
+      lockAllCards(fieldEl);
+    }
+  };
+  tick();
+  playerState.countdownTimer = setInterval(tick, 250);
+}
+
+function stopPlayerCountdown() {
+  if (playerState.countdownTimer) {
+    clearInterval(playerState.countdownTimer);
+    playerState.countdownTimer = null;
+  }
+}
+
+// =========================================================
+// PLAYER — Round end display
+// =========================================================
+function showRoundEnded(round) {
+  const fieldEl = document.getElementById('field') || document.getElementById('cardField');
+  highlightCorrectCard(fieldEl, round.targetCardId);
+  const card = round.cards?.[round.targetCardId];
+  const msg = `Ronde ${round.number} selesai — kartu benar: ${card?.kanji || '?'} (${card?.meaning || ''})`;
+  toast(msg, '');
+}
+
+// =========================================================
+// PLAYER — Card click
+// =========================================================
 function wireFieldClicks() {
   const fieldEl = document.getElementById('field') || document.getElementById('cardField');
   if (!fieldEl) return;
@@ -1174,79 +1551,85 @@ function wireFieldClicks() {
   });
 }
 
-// =========================================================
-// PATCH C — handleCardClick: satu pemilihan per ronde
-// =========================================================
 async function handleCardClick(btn) {
   const cardId = btn.dataset.id;
   const round = playerState.currentRound;
-  if (!cardId || !round) return;
+  const code = playerState.code;
+  if (!cardId || !round || !code) return;
+
+  if (round.endedAt !== null) {
+    toast('Terlambat — ronde sudah berakhir.', 'warn');
+    return;
+  }
+  if (Date.now() >= round.startedAt + ROUND_TIMEOUT_MS) {
+    toast('Waktu habis.', 'warn');
+    return;
+  }
+  if (playerState.clickedThisRound || playerState.picks[round.number]) return;
   if (btn.disabled || btn.classList.contains('correct') || btn.classList.contains('wrong')) return;
-  if (round.winner || round.processed || round.expired) return;
-  if (playerState.clickedThisRound) return;
-  if (playerState.picks[round.number]) return;
+
+  if (round.roundPlayers && !round.roundPlayers[myUid]) {
+    toast('Ronde sedang berlangsung — tunggu ronde berikutnya.', 'warn');
+    return;
+  }
 
   const fieldEl = document.getElementById('field') || document.getElementById('cardField');
-  const target = KANJI.find(k =>
-    k.meaning === round.targetMeaning && k.reading === round.targetReading
-  );
-  const correct = !!(target && cardId === target.id);
-
-  // Lock LOKAL sebelum await — cegah double-click cepat.
-  playerState.clickedThisRound = true;
+  const correct = (cardId === round.targetCardId);
   const pick = { cardId, correct, at: Date.now() };
-  playerState.picks[round.number] = pick;
-  lockFieldAfterPick(fieldEl, pick);
 
-  // Tulis pick ke Firebase — rules `!data.exists()` menjamin 1x per ronde.
-  const pickRef = ref(db, `rooms/${playerState.code}/picks/${myUid}/${round.number}`);
+  playerState.clickedThisRound = true;
+  playerState.picks[round.number] = pick;
+  lockField(fieldEl, pick);
+
+  const pickRef = ref(db, `rooms/${code}/picks/${myUid}/${round.number}`);
   try {
     await set(pickRef, pick);
   } catch (e) {
     console.warn('[pick] write failed:', e.message);
-    // Tarik pick existing agar UI konsisten (sudah dipilih di tab lain / device lain)
     try {
       const snap = await get(pickRef);
       const existing = snap.val();
       if (existing) {
         playerState.picks[round.number] = existing;
-        lockFieldAfterPick(fieldEl, existing);
+        lockField(fieldEl, existing);
       }
     } catch {}
-    toast('⚠ Ronde ini sudah Anda pilih sebelumnya.', 'warn');
+    toast('Terlambat — ronde sudah berakhir.', 'warn');
     return;
   }
 
-  if (!correct) {
-    toast('❌ Salah — tidak bisa memilih lagi di ronde ini.', 'warn');
-    return;
-  }
-
-  // Benar → ikut race winner (hanya satu pemenang per ronde)
   try {
     await runTransaction(
-      ref(db, `rooms/${playerState.code}/currentRound/winner`),
-      (cur) => (cur && cur.uid) ? cur : { uid: myUid, cardId, round: round.number }
+      ref(db, `rooms/${code}/currentRound/answerCount`),
+      (cur) => (typeof cur === 'number' ? cur : 0) + 1
     );
-  } catch (e) {
-    console.warn('winner write failed:', e);
+  } catch (e) { console.warn('[answerCount] tx gagal:', e); }
+
+  if (correct) {
+    let isFirst = false;
+    try {
+      const tx = await runTransaction(
+        ref(db, `rooms/${code}/currentRound/firstCorrectUid`),
+        (cur) => (cur === null || cur === undefined) ? myUid : cur
+      );
+      isFirst = (tx.snapshot.val() === myUid);
+    } catch (e) { console.warn('[firstCorrectUid] tx gagal:', e); }
+
+    const poin = isFirst ? ROUND_ANSWER_POINTS.FIRST : ROUND_ANSWER_POINTS.NEXT;
+    await addScore(code, myUid, poin);
+    toast(isFirst ? `🏆 Pertama! +${poin} poin` : `✅ Benar! +${poin} poin`, '');
+  } else {
+    await addScore(code, myUid, ROUND_ANSWER_POINTS.WRONG);
+    toast(`❌ Salah! ${ROUND_ANSWER_POINTS.WRONG} poin`, 'warn');
   }
 }
 
-function highlightWinnerCard(cardId) {
-  const fieldEl = document.getElementById('field') || document.getElementById('cardField');
-  if (!fieldEl) return;
-  fieldEl.querySelectorAll('.card').forEach(card => {
-    card.disabled = true;
-    if (card.dataset.id === cardId) card.classList.add('correct');
-  });
-}
-
 // =========================================================
-// PATCH E — playerLeave: reset picks
+// PLAYER — Leave
 // =========================================================
 async function playerLeave() {
-  if (playerState.antiCheat) { playerState.antiCheat.stop(); playerState.antiCheat = null; }
+  stopPlayerCountdown();
+  if (playerState.antiCheat) { try { playerState.antiCheat.stop(); } catch {} playerState.antiCheat = null; }
   playerState.unsub.forEach(fn => { try { fn(); } catch {} });
   playerState.unsub = [];
   const code = playerState.code;
@@ -1256,14 +1639,14 @@ async function playerLeave() {
   playerState.lastCardsKey = null; playerState.lastRoundNumber = 0;
   playerState.clickedThisRound = false; playerState.currentScreen = null;
   playerState.picks = {};
-  playerState.picksFetching = {};
+  playerState.roundEndedShown = null;
   clearSession();
   if (code && uid) { try { await remove(ref(db, `rooms/${code}/players/${uid}`)); } catch {} }
   location.href = 'play.html?mode=multi';
 }
 
 // =========================================================
-// INIT — Host (render DULU, baru auth)
+// INIT — Host
 // =========================================================
 export async function initHost() {
   hostRenderBookList();
@@ -1317,7 +1700,7 @@ function hostWireSetupControls() {
   const btnCopy    = document.getElementById('btnCopyCode');
 
   if (btnStart)  btnStart.onclick  = hostStartGame;
-  if (btnFinish) btnFinish.onclick = hostFinishGame;
+  if (btnFinish) btnFinish.onclick = handleFinishClick;
   if (btnReview) btnReview.onclick = hostShowReview;
   if (btnAgain)  btnAgain.onclick  = hostPlayAgain;
   if (btnCopy) btnCopy.onclick = () => {
