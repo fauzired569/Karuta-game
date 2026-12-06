@@ -1,22 +1,28 @@
 // js/multi.js — Logika multiplayer: host (wasit) + player, Firebase RTDB v9 modular
 // Self-contained — TIDAK mem-import penalty.js (logika penalti inline).
 //
-// SIKLUS RONDE BARU: semua pemain menjawab; host menutup ronde setelah
+// SIKLUS RONDE: semua pemain menjawab; host menutup ronde setelah
 // answerCount >= totalPlayers atau timer 15 detik habis.
 // Skor: benar pertama +2, benar berikutnya +1, salah −2, tidak menjawab −1.
 // Skor boleh negatif — JANGAN clamp ke 0.
 //
+// REVISI OPSI B + JUMLAH RONDE:
+//   [B1] Jumlah ronde ditentukan wasit (default 20, min 1, max 50).
+//        Disimpan di meta/maxRounds. Game berakhir saat maxRounds tercapai
+//        ATAU pool kanji habis (remaining < MIN_POOL).
+//   [B2] hostState.usedTargets (Set terpisah) menyimpan kanji yang PERNAH
+//        jadi soal. hostRenderPicker() memakai set ini → picker konsisten.
+//        hostState.used tetap dipakai untuk cek ketersediaan pool & durasi.
+//   [B3] hostStatus menampilkan "Ronde X / Y — menunggu jawaban…".
+//   [B4] Player badge menampilkan "Ronde X / Y" di samping angka menjawab.
+//   [B5] Estimasi durasi live di layar setup host (computeRoundEstimates).
+//
 // REVISI (integrasi dengan host.html baru):
-//   [R1] hostRenderRemainTag kini juga update #hostRoundTimer (timer besar).
-//   [R2] updateHostAnswerBadge mendukung span bersarang
-//        #hostAnswerCount & #hostTotalPlayers (fallback ke textContent).
-//   [R3] updatePlayerAnswerBadge mendukung span bersarang
-//        #playerAnswerCount & #playerTotalPlayers (fallback textContent).
-//   [R4] hostRenderRoundResult mengisi elemen spesifik
-//        #rrRoundNum, #rrCorrectKanji, #rrCorrectMeaning, #rrPlayerTable
-//        (tidak overwrite innerHTML panel) + hostHideRoundResult() helper.
-//   [R5] startPlayerCountdown juga update #playerRemainTag (jika ada)
-//        di samping #playerRoundTimer / #roundTimer.
+//   [R1] hostRenderRemainTag juga update #hostRoundTimer.
+//   [R2] updateHostAnswerBadge mendukung span bersarang.
+//   [R3] updatePlayerAnswerBadge mendukung span bersarang + Ronde X/Y.
+//   [R4] hostRenderRoundResult mengisi elemen spesifik + hostHideRoundResult().
+//   [R5] startPlayerCountdown juga update #playerRemainTag.
 
 import { firebaseConfig } from './firebase-config.js';
 import { KANJI, STRUCTURE } from './data.js';
@@ -38,6 +44,9 @@ import {
 const MAX_PLAYERS        = 15;
 const FIELD_SIZE         = 20;
 const MIN_POOL           = 8;
+const DEFAULT_MAX_ROUNDS = 20;           // fallback jika host tidak set
+const MIN_ROUNDS         = 1;
+const MAX_ROUNDS_LIMIT   = 50;
 const ROUND_TIMEOUT_MS   = 15000;
 const ROUND_GRACE_MS     = 500;
 const NEXT_ROUND_DELAY   = 2500;
@@ -187,6 +196,40 @@ function sleep(ms) {
 }
 
 // =========================================================
+// Estimasi durasi permainan  [B5]
+// =========================================================
+function formatDuration(seconds) {
+  seconds = Math.max(0, Math.round(seconds));
+  const m = Math.floor(seconds / 60);
+  const s = seconds % 60;
+  if (m === 0) return `${s} detik`;
+  if (s === 0) return `${m} menit`;
+  return `${m} mnt ${s} dtk`;
+}
+
+function computeRoundEstimates(n) {
+  // Setiap ronde: 15 dtk jawab + 0.5 dtk grace.
+  // Antar ronde: 2.5 dtk jeda (kecuali ronde terakhir).
+  const answerSec = ROUND_TIMEOUT_MS / 1000;   // 15
+  const graceSec  = ROUND_GRACE_MS   / 1000;   // 0.5
+  const nextSec   = NEXT_ROUND_DELAY / 1000;   // 2.5
+  const fastSec   = 3;                          // asumsi jawab cepat
+  const minSec = n * fastSec   + Math.max(0, n - 1) * nextSec + n * graceSec;
+  const maxSec = n * answerSec + Math.max(0, n - 1) * nextSec + n * graceSec;
+  return { minSec, maxSec };
+}
+
+function updateRoundsEstimate() {
+  const input = document.getElementById('maxRoundsInput');
+  const el    = document.getElementById('roundsEstimate');
+  if (!input || !el) return;
+  const raw = Number(input.value);
+  const n = Math.max(MIN_ROUNDS, Math.min(MAX_ROUNDS_LIMIT, raw || DEFAULT_MAX_ROUNDS));
+  const { minSec, maxSec } = computeRoundEstimates(n);
+  el.textContent = `${n} ronde · ± ${formatDuration(minSec)} – ${formatDuration(maxSec)}`;
+}
+
+// =========================================================
 // Render helpers
 // =========================================================
 function renderPrompt(el, reading, meaning) {
@@ -272,6 +315,7 @@ function highlightCorrectCard(fieldEl, targetCardId) {
 let playerState = {
   code: null, uid: null, name: '', isHost: false,
   currentRound: null, players: {}, settings: null,
+  maxRounds: DEFAULT_MAX_ROUNDS,                 // [B4]
   lastRoundNumber: 0, lastCardsKey: null, clickedThisRound: false,
   currentScreen: null, metaStatus: 'lobby',
   picks: {},
@@ -328,8 +372,11 @@ async function reportPlayerFlag(type, extra = {}) {
 // HOST STATE
 // =========================================================
 let hostState = {
-  code: null, uid: null, pool: [], used: new Set(),
+  code: null, uid: null, pool: [],
+  used: new Set(),                  // semua kanji yang pernah muncul (target + distractor)
+  usedTargets: new Set(),           // [B2] hanya kanji yang pernah jadi soal
   roundNumber: 0,
+  maxRounds: DEFAULT_MAX_ROUNDS,    // [B1] batas ronde dari wasit
   roundTimer: null, countdownTimer: null,
   unsubPlayers: null, unsubRound: null, unsubMeta: null, unsubFlags: null,
   flags: {}, playersCache: {}, processedRounds: new Set(),
@@ -348,8 +395,12 @@ function hostCleanup() {
   if (hostState.countdownTimer) clearInterval(hostState.countdownTimer);
 
   hostState.code = null; hostState.uid = null;
-  hostState.pool = []; hostState.used = new Set();
-  hostState.roundNumber = 0; hostState.roundTimer = null;
+  hostState.pool = [];
+  hostState.used = new Set();
+  hostState.usedTargets = new Set();
+  hostState.roundNumber = 0;
+  hostState.maxRounds = DEFAULT_MAX_ROUNDS;      // [B1] reset
+  hostState.roundTimer = null;
   hostState.countdownTimer = null;
   hostState.unsubPlayers = null; hostState.unsubRound = null;
   hostState.unsubMeta = null; hostState.unsubFlags = null;
@@ -397,6 +448,7 @@ async function loadPoolFromSettings(code) {
   hostState.pool = ids;
   const poolSet = new Set(ids);
   hostState.used = new Set([...(hostState.used || [])].filter(id => poolSet.has(id)));
+  hostState.usedTargets = new Set([...(hostState.usedTargets || [])].filter(id => poolSet.has(id)));
   console.info(`[host] pool siap: ${ids.length} kanji`);
   return ids;
 }
@@ -476,15 +528,20 @@ function hostUpdatePool() {
 }
 
 // =========================================================
-// HOST — Create Room
+// HOST — Create Room  [B1]
 // =========================================================
-async function hostCreateRoom(poolIds, maxPlayers = 8) {
+async function hostCreateRoom(poolIds, maxPlayers = 8, maxRounds = DEFAULT_MAX_ROUNDS) {
   await signIn();
   myUid = auth.currentUser.uid;
 
   if (!poolIds || poolIds.length < MIN_POOL) {
     throw new Error(`Pilih minimal ${MIN_POOL} kanji.`);
   }
+
+  const safeMaxPlayers = Math.max(2, Math.min(MAX_PLAYERS, Number(maxPlayers) || 8));
+  const safeMaxRounds  = Math.max(
+    MIN_ROUNDS, Math.min(MAX_ROUNDS_LIMIT, Number(maxRounds) || DEFAULT_MAX_ROUNDS)
+  );
 
   let code = null;
   for (let i = 0; i < 12; i++) {
@@ -499,7 +556,8 @@ async function hostCreateRoom(poolIds, maxPlayers = 8) {
       hostUid: myUid,
       createdAt: Date.now(),
       fieldSize: FIELD_SIZE,
-      maxPlayers: Math.max(2, Math.min(MAX_PLAYERS, Number(maxPlayers) || 8)),
+      maxPlayers: safeMaxPlayers,
+      maxRounds: safeMaxRounds,                    // [B1]
       status: 'lobby',
     },
     settings: { pool: poolIds.slice() },
@@ -516,8 +574,10 @@ async function hostCreateRoom(poolIds, maxPlayers = 8) {
   hostState.uid = myUid;
   hostState.pool = poolIds.slice();
   hostState.used = new Set();
+  hostState.usedTargets = new Set();
   hostState.roundNumber = 0;
-  hostState.maxPlayers = Math.max(2, Math.min(MAX_PLAYERS, Number(maxPlayers) || 8));
+  hostState.maxRounds = safeMaxRounds;             // [B1]
+  hostState.maxPlayers = safeMaxPlayers;
   hostState.metaStatus = 'lobby';
   hostState.finished = false;
   hostState.settings = { pool: poolIds.slice() };
@@ -534,7 +594,10 @@ async function hostCreateRoom(poolIds, maxPlayers = 8) {
   if (roomInfoEl) roomInfoEl.hidden = false;
   if (roomCodeEl) roomCodeEl.textContent = code;
 
-  console.info('[host] room dibuat:', code, '—', poolIds.length, 'kanji di pool');
+  const lobbyRounds = document.getElementById('hostLobbyRounds');
+  if (lobbyRounds) lobbyRounds.textContent = String(safeMaxRounds);
+
+  console.info(`[host] room dibuat: ${code} — ${poolIds.length} kanji, ${safeMaxRounds} ronde`);
   hostShowLobby();
 }
 
@@ -589,6 +652,11 @@ function hostWatchMeta() {
       return;
     }
     hostState.metaStatus = meta.status;
+    if (typeof meta.maxRounds === 'number') {
+      hostState.maxRounds = Math.max(
+        MIN_ROUNDS, Math.min(MAX_ROUNDS_LIMIT, meta.maxRounds)
+      );
+    }
 
     if (meta.status === 'playing') {
       if (!hostState.pool.length) {
@@ -666,12 +734,14 @@ function hostShowLobby() {
   if (roomEl) roomEl.textContent = hostState.code || '----';
   const maxEl = document.getElementById('hostMaxPlayers');
   if (maxEl) maxEl.textContent = hostState.maxPlayers;
+  const roundsEl = document.getElementById('hostLobbyRounds');
+  if (roundsEl) roundsEl.textContent = String(hostState.maxRounds || DEFAULT_MAX_ROUNDS);
 }
 
 function hostShowGame() {
   hostState.currentScreen = 'screen-host-game';
   showScreen('screen-host-game');
-  hostHideRoundResult(); // [R4] jaga-jaga saat kembali dari result
+  hostHideRoundResult();
   hostRenderPicker();
   hostRenderScores();
   const statusEl = document.getElementById('hostStatus');
@@ -691,7 +761,6 @@ function hostRenderPrompt(card) {
   renderPrompt(el, getReading(card), card?.meaning);
 }
 
-// [R1] Update kedua elemen timer sekaligus.
 function hostRenderRemainTag(remaining) {
   const val = (remaining === null || remaining === undefined) ? '–' : remaining;
   const tagEl = document.getElementById('hostRemainTag');
@@ -700,7 +769,6 @@ function hostRenderRemainTag(remaining) {
   if (timerEl) timerEl.textContent = String(val);
 }
 
-// [R2] Dukung span bersarang #hostAnswerCount & #hostTotalPlayers.
 function updateHostAnswerBadge(round) {
   const container = document.getElementById('hostAnswerBadge');
   if (!container) return;
@@ -747,14 +815,18 @@ function hostRenderActiveRound(round) {
   if (target) hostRenderPrompt(target);
   hostRenderPicker();
   const statusEl = document.getElementById('hostStatus');
-  if (statusEl) statusEl.textContent = 'Ronde berjalan — menunggu jawaban…';
+  if (statusEl) {
+    const maxRounds = hostState.maxRounds || DEFAULT_MAX_ROUNDS;
+    statusEl.textContent = `Ronde ${round.number} / ${maxRounds} — menunggu jawaban…`;
+  }
 }
 
 function hostRenderPicker() {
   const el = document.getElementById('kanjiPicker');
   if (!el) return;
   const pool = hostState.pool || [];
-  const used = hostState.used || new Set();
+  // [B2] Hanya kanji yang PERNAH jadi soal yang ditandai used di picker.
+  const used = hostState.usedTargets || new Set();
 
   if (pool.length === 0) {
     el.innerHTML = '<p class="hint">Pool kosong.</p>';
@@ -833,7 +905,19 @@ async function hostStartGame() {
     return;
   }
 
+  // Sinkronkan maxRounds dari meta jika host refresh
+  try {
+    const metaSnap = await get(ref(db, `rooms/${hostState.code}/meta`));
+    const meta = metaSnap.val() || {};
+    if (typeof meta.maxRounds === 'number') {
+      hostState.maxRounds = Math.max(
+        MIN_ROUNDS, Math.min(MAX_ROUNDS_LIMIT, meta.maxRounds)
+      );
+    }
+  } catch (e) { console.warn('[host] read maxRounds:', e); }
+
   hostState.used = new Set();
+  hostState.usedTargets = new Set();
   hostState.roundNumber = 0;
   hostState.processedRounds = new Set();
   hostState.finished = false;
@@ -867,7 +951,15 @@ async function hostStartGame() {
 async function startRound(n) {
   if (!hostState.code || hostState.finished) return;
 
-  hostHideRoundResult(); // [R4] pastikan panel hasil ronde lama tertutup
+  // [B1] Guard: jangan pernah memulai ronde melebihi batas yang ditentukan wasit
+  const maxRounds = hostState.maxRounds || DEFAULT_MAX_ROUNDS;
+  if (n > maxRounds) {
+    console.info(`[host] startRound(${n}) melebihi maxRounds (${maxRounds}) — mengakhiri.`);
+    await finishGame();
+    return;
+  }
+
+  hostHideRoundResult();
 
   hostState.roundEnded = false;
   hostState.roundNumber = n;
@@ -918,8 +1010,10 @@ async function startRound(n) {
     remaining: 15,
   };
 
+  // [B2] target → both sets; distractor → only `used` (untuk durasi game)
   hostState.used.add(targetId);
   distractorIds.forEach(id => hostState.used.add(id));
+  hostState.usedTargets.add(targetId);
 
   try {
     await update(ref(db, `rooms/${hostState.code}`), {
@@ -930,6 +1024,7 @@ async function startRound(n) {
     console.error(e);
     hostState.used.delete(targetId);
     distractorIds.forEach(id => hostState.used.delete(id));
+    hostState.usedTargets.delete(targetId);
     toast('Gagal memulai ronde: ' + (e.message || ''));
     return;
   }
@@ -1003,6 +1098,14 @@ async function endRound(roundNumber) {
 
   if (hostState.finished) return;
 
+  // [B1] Batas ronde tercapai — akhiri game
+  const maxRounds = hostState.maxRounds || DEFAULT_MAX_ROUNDS;
+  if (roundNumber >= maxRounds) {
+    console.info(`[host] batas ronde (${maxRounds}) tercapai — mengakhiri permainan.`);
+    await finishGame();
+    return;
+  }
+
   const remaining = (hostState.pool || []).filter(id => !hostState.used.has(id));
   if (remaining.length < MIN_POOL) {
     await finishGame();
@@ -1011,7 +1114,6 @@ async function endRound(roundNumber) {
   }
 }
 
-// [R4] Isi elemen spesifik di host.html; jangan overwrite innerHTML panel.
 function hostRenderRoundResult(round, picks, players) {
   const panel = document.getElementById('roundResult');
   if (!panel) return;
@@ -1026,7 +1128,8 @@ function hostRenderRoundResult(round, picks, players) {
   const rrMeaning = document.getElementById('rrCorrectMeaning');
   const rrTable   = document.getElementById('rrPlayerTable');
 
-  if (rrNum)     rrNum.textContent     = String(roundNum);
+  const maxRounds = hostState.maxRounds || DEFAULT_MAX_ROUNDS;
+  if (rrNum)     rrNum.textContent     = `${roundNum} / ${maxRounds}`;
   if (rrKanji)   rrKanji.textContent   = target?.kanji   || '?';
   if (rrMeaning) rrMeaning.textContent = target?.meaning || '';
 
@@ -1109,6 +1212,7 @@ async function handleFinishClick() {
 async function hostPlayAgain() {
   if (!hostState.code) return;
   hostState.used = new Set();
+  hostState.usedTargets = new Set();
   hostState.roundNumber = 0;
   hostState.finished = false;
   hostState.currentRound = null;
@@ -1218,6 +1322,9 @@ async function playerJoinRoom(rawCode, rawName) {
   playerState.name = existing?.name || name;
   playerState.isHost = false;
   playerState.metaStatus = meta.status;
+  playerState.maxRounds = typeof meta.maxRounds === 'number'
+    ? Math.max(MIN_ROUNDS, Math.min(MAX_ROUNDS_LIMIT, meta.maxRounds))
+    : DEFAULT_MAX_ROUNDS;                                              // [B4]
   playerState.lastRoundNumber = 0;
   playerState.lastCardsKey = null;
   playerState.clickedThisRound = false;
@@ -1262,6 +1369,10 @@ function playerWatchRoom() {
     if (!meta) { toast('Room dibubarkan.'); playerLeave(); return; }
     const prev = playerState.metaStatus;
     playerState.metaStatus = meta.status;
+    // [B4] sinkronkan maxRounds
+    playerState.maxRounds = typeof meta.maxRounds === 'number'
+      ? Math.max(MIN_ROUNDS, Math.min(MAX_ROUNDS_LIMIT, meta.maxRounds))
+      : DEFAULT_MAX_ROUNDS;
 
     if (prev === 'finished' && meta.status !== 'finished') {
       playerState.picks = {};
@@ -1466,16 +1577,25 @@ function playerRenderResult() {
   }).join('');
 }
 
-// [R3] Dukung span bersarang #playerAnswerCount & #playerTotalPlayers.
+// [B4] Tampilkan "Ronde X / Y" di samping angka menjawab.
 function updatePlayerAnswerBadge(round) {
   const container = document.getElementById('playerAnswerBadge');
   if (!container) return;
 
+  const maxRounds = playerState.maxRounds || DEFAULT_MAX_ROUNDS;
+  const roundInfo = round ? ` · Ronde ${round.number} / ${maxRounds}` : '';
+
   if (!round) {
     const cEl = document.getElementById('playerAnswerCount');
     const tEl = document.getElementById('playerTotalPlayers');
-    if (cEl && tEl) { cEl.textContent = '0'; tEl.textContent = '0'; }
-    else container.textContent = '';
+    if (cEl && tEl) {
+      cEl.textContent = '0';
+      tEl.textContent = '0';
+      const info = container.querySelector('.round-info-player');
+      if (info) info.textContent = '';
+    } else {
+      container.textContent = '';
+    }
     return;
   }
 
@@ -1484,17 +1604,23 @@ function updatePlayerAnswerBadge(round) {
   if (cEl && tEl) {
     cEl.textContent = String(round.answerCount || 0);
     tEl.textContent = String(round.totalPlayers || 0);
+    let info = container.querySelector('.round-info-player');
+    if (!info) {
+      info = document.createElement('span');
+      info.className = 'round-info-player';
+      info.style.cssText = 'margin-left:8px;color:#6b4a2a;font-weight:600;';
+      container.appendChild(info);
+    }
+    info.textContent = roundInfo;
   } else {
     container.textContent =
-      `Menjawab: ${round.answerCount || 0} / ${round.totalPlayers || 0}`;
+      `Menjawab: ${round.answerCount || 0} / ${round.totalPlayers || 0}${roundInfo}`;
   }
 }
 
 // =========================================================
 // PLAYER — Countdown
 // =========================================================
-// [R5] Update big timer (#playerRoundTimer / #roundTimer) DAN tag kecil
-//      (#playerRemainTag) jika ada di markup.
 function startPlayerCountdown() {
   stopPlayerCountdown();
   const r = playerState.currentRound;
@@ -1663,10 +1789,11 @@ export async function initHost() {
 }
 
 function hostWireSetupControls() {
-  const btnAll    = document.getElementById('btnAll');
-  const btnNone   = document.getElementById('btnNone');
-  const btnCreate = document.getElementById('btnCreateRoom');
-  const maxInput  = document.getElementById('maxPlayersInput');
+  const btnAll         = document.getElementById('btnAll');
+  const btnNone        = document.getElementById('btnNone');
+  const btnCreate      = document.getElementById('btnCreateRoom');
+  const maxInput       = document.getElementById('maxPlayersInput');
+  const maxRoundsInput = document.getElementById('maxRoundsInput');   // [B5]
 
   if (btnAll) btnAll.onclick = () => {
     document.querySelectorAll('#bookList input[type="checkbox"]').forEach(c => { c.checked = true; });
@@ -1682,10 +1809,14 @@ function hostWireSetupControls() {
   if (btnCreate) btnCreate.onclick = async () => {
     const pool = hostState._pendingPool || [];
     const maxPlayers = Math.max(2, Math.min(MAX_PLAYERS, Number(maxInput?.value) || 8));
+    const maxRounds = Math.max(
+      MIN_ROUNDS,
+      Math.min(MAX_ROUNDS_LIMIT, Number(maxRoundsInput?.value) || DEFAULT_MAX_ROUNDS)
+    );
     if (pool.length < MIN_POOL) { toast(`Pilih minimal ${MIN_POOL} kanji.`); return; }
     try {
       btnCreate.disabled = true;
-      await hostCreateRoom(pool, maxPlayers);
+      await hostCreateRoom(pool, maxPlayers, maxRounds);
     } catch (e) {
       console.error(e);
       toast(e.message || 'Gagal membuat room.');
@@ -1721,6 +1852,13 @@ function hostWireSetupControls() {
   document.getElementById('btnCloseReview')?.addEventListener('click', () => {
     document.getElementById('reviewDialog')?.close();
   });
+
+  // [B5] Wire input jumlah ronde + render estimasi awal
+  if (maxRoundsInput) {
+    maxRoundsInput.addEventListener('input', updateRoundsEstimate);
+    maxRoundsInput.addEventListener('change', updateRoundsEstimate);
+  }
+  updateRoundsEstimate();
 }
 
 // =========================================================
