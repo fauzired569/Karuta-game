@@ -11,198 +11,305 @@
 <link rel="stylesheet" href="css/anti-cheat.css">
 <style>
   /* =========================================================
-     Style halaman Aturan — self-contained agar terbaca jelas
-     terlepas dari gaya .landing-body / .landing / .landing-inner.
+     Halaman Aturan — layout dokumen (BUKAN landing page).
+     Tidak memakai .landing / .landing-inner agar tidak konflik
+     dengan aturan flex-center di style.css.
+     Latar body tetap gradient merah (dari .landing-body),
+     konten dibungkus kartu terang berkontras tinggi.
      ========================================================= */
 
-  /* Override layout flex/center bawaan .landing-inner */
-  .rules-inner {
-    display: block !important;
+  /* Kontainer halaman (bukan flex — dokumen mengalir normal) */
+  .rules-page {
+    min-height: 100dvh;
+    padding: 24px 16px 56px;
+    box-sizing: border-box;
+  }
+  .rules-container {
     width: 100%;
     max-width: 780px;
     margin: 0 auto;
-    padding: 16px;
     box-sizing: border-box;
-    text-align: left !important;
-    align-items: stretch !important;
   }
 
-  /* Back link */
-  .back-link {
-    display: inline-block;
-    margin-bottom: 12px;
-    color: #b71c1c;
-    font-weight: 700;
-    text-decoration: none;
+  /* Link kembali — pill di atas kartu, kontras tinggi */
+  .rules-back {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    margin-bottom: 16px;
+    padding: 9px 16px;
+    border-radius: 999px;
+    background: rgba(20, 6, 6, 0.55);
+    border: 2px solid rgba(201, 162, 39, 0.55);
+    color: #ffe9b8;
     font-size: 14px;
-  }
-  .back-link:hover { text-decoration: underline; }
-
-  /* Kartu konten — latar terang, teks gelap, kontras tinggi */
-  .rules-card {
-    width: 100%;
-    box-sizing: border-box;
-    background: #fffaf0;
-    color: #2a2a1a;
-    border: 2px solid #e3d2ac;
-    border-radius: 18px;
-    padding: 28px 24px 32px;
-    box-shadow: 0 8px 24px rgba(0,0,0,.12);
-    text-align: left;
-    line-height: 1.7;
-    font-size: 15px;
-  }
-
-  /* Judul & subjudul */
-  .rules-title {
-    font-size: 24px;
-    font-weight: 900;
-    color: #3a2a00;
-    margin: 0 0 6px;
-    line-height: 1.2;
+    font-weight: 800;
+    text-decoration: none;
     letter-spacing: 0.01em;
+    transition: background .15s, border-color .15s;
+  }
+  .rules-back:hover,
+  .rules-back:focus-visible {
+    background: rgba(20, 6, 6, 0.8);
+    border-color: #ffcf33;
+    outline: none;
+  }
+
+  /* Kartu utama — latar terang, teks gelap, kontras WCAG AAA */
+  .rules-card {
+    background: #fffdf7;
+    color: #2a1a12;
+    border: 3px solid #4e0f0f;
+    border-radius: 18px;
+    padding: 32px 28px 36px;
+    box-sizing: border-box;
+    box-shadow:
+      0 8px 0 rgba(0, 0, 0, 0.22),
+      0 18px 40px rgba(0, 0, 0, 0.3);
+    font-size: 15.5px;
+    line-height: 1.7;
+    text-align: left;
+  }
+
+  /* Header */
+  .rules-header {
+    margin: 0 0 28px;
+    padding-bottom: 22px;
+    border-bottom: 2px dashed #e3d2ac;
+    text-align: center;
+  }
+  .rules-title {
+    font-size: 26px;
+    font-weight: 900;
+    color: #4e0f0f;
+    margin: 0 0 8px;
+    line-height: 1.2;
+    letter-spacing: 0.02em;
   }
   .rules-title small {
     display: block;
-    font-size: 14px;
+    font-size: 13px;
     font-weight: 700;
     color: #8a6a2a;
-    margin-top: 6px;
-    letter-spacing: 0.06em;
+    margin-top: 8px;
+    letter-spacing: 0.22em;
   }
   .rules-subtitle {
-    font-size: 14px;
+    font-size: 14.5px;
     color: #5a4a30;
-    margin: 0 0 24px;
-    line-height: 1.6;
+    margin: 0;
+    line-height: 1.65;
   }
 
-  /* Section */
+  /* Section umum */
   .rule-section {
-    margin-bottom: 24px;
-    text-align: left;
+    margin: 0 0 26px;
+  }
+  .rule-section:last-of-type {
+    margin-bottom: 0;
   }
   .rule-section h2 {
-    font-size: 18px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-size: 17px;
     font-weight: 900;
     color: #8c1f1f;
-    border-bottom: 2px dashed #e3d2ac;
-    padding-bottom: 6px;
     margin: 0 0 12px;
+    padding-bottom: 8px;
+    border-bottom: 2px dashed #e3d2ac;
+    letter-spacing: 0.02em;
+  }
+  .rule-section h2 .num {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 26px;
+    height: 26px;
+    border-radius: 8px;
+    background: #8c1f1f;
+    color: #fff;
+    font-size: 13px;
+    font-weight: 900;
+    flex: 0 0 auto;
   }
   .rule-section p {
-    line-height: 1.7;
     margin: 0 0 10px;
-    color: #2a2a1a;
+    color: #2a1a12;
+    line-height: 1.75;
+  }
+  .rule-section p:last-child {
+    margin-bottom: 0;
   }
   .rule-section ul {
     padding-left: 22px;
-    margin: 0 0 10px;
+    margin: 0;
+    list-style: disc;
   }
   .rule-section li {
-    line-height: 1.7;
-    margin-bottom: 8px;
-    color: #2a2a1a;
+    margin-bottom: 10px;
+    color: #2a1a12;
+    line-height: 1.75;
   }
-  .rule-section li:last-child { margin-bottom: 0; }
-  .rule-section strong { color: #8c1f1f; }
-  .rule-section em { color: #6b4a2a; }
+  .rule-section li:last-child {
+    margin-bottom: 0;
+  }
+  .rule-section li::marker {
+    color: #c9a227;
+  }
+  .rule-section strong {
+    color: #8c1f1f;
+    font-weight: 900;
+  }
+  .rule-section em {
+    color: #6b4a2a;
+    font-style: italic;
+  }
 
-  /* Tabel skor — latar putih, header kuning, border kontras */
+  /* Tabel skor */
   .score-table {
     width: 100%;
-    border-collapse: collapse;
-    margin: 8px 0 14px;
+    border-collapse: separate;
+    border-spacing: 0;
+    margin: 6px 0 14px;
     font-size: 15px;
     background: #fff;
-    box-shadow: 0 2px 0 rgba(0,0,0,.06);
+    border: 2px solid #e3d2ac;
+    border-radius: 12px;
+    overflow: hidden;
   }
   .score-table th,
   .score-table td {
-    border: 1px solid #e3d2ac;
-    padding: 10px 12px;
+    padding: 12px 14px;
     text-align: left;
-    color: #2a2a1a;
+    color: #2a1a12;
     vertical-align: middle;
+    border-bottom: 1px solid #efe1c2;
+  }
+  .score-table tbody tr:last-child td {
+    border-bottom: none;
   }
   .score-table thead th {
     background: #ffcf33;
     color: #3a2a00;
     font-weight: 900;
+    font-size: 14.5px;
+    letter-spacing: 0.02em;
+    border-bottom: 2px solid #d8b12a;
   }
-  .score-table tbody tr:nth-child(even) { background: #fdf6e0; }
-  .score-table tbody tr:nth-child(odd)  { background: #fff; }
+  .score-table tbody tr:nth-child(even) td {
+    background: #fdf6e0;
+  }
+  .score-table tbody tr:nth-child(odd) td {
+    background: #ffffff;
+  }
   .score-table td.pts {
-    font-weight: 900;
     text-align: center;
-    width: 80px;
+    width: 84px;
+    font-weight: 900;
+    font-size: 17px;
     white-space: nowrap;
   }
   .score-table td.pts.pos { color: #1b7a2e; }
   .score-table td.pts.neg { color: #b71c1c; }
 
-  /* Catatan */
+  /* Catatan penting */
   .rule-note {
-    font-size: 14px;
-    color: #6b4a2a;
-    font-style: italic;
-    margin-top: 6px;
-    padding: 10px 14px;
-    background: #fff0cf;
-    border-left: 4px solid #ffcf33;
+    margin: 8px 0 0;
+    padding: 12px 16px;
+    background: #fff5d6;
+    border-left: 5px solid #ffcf33;
     border-radius: 8px;
-    line-height: 1.6;
+    font-size: 14px;
+    color: #5a4a30;
+    font-style: italic;
+    line-height: 1.65;
   }
 
   /* Footer */
   .rules-footer {
-    margin-top: 24px;
-    padding-top: 16px;
+    margin: 32px 0 0;
+    padding-top: 20px;
     border-top: 2px dashed #e3d2ac;
     text-align: center;
-    font-size: 15px;
-    font-weight: 700;
-    color: #3a2a00;
+    font-size: 15.5px;
+    font-weight: 800;
+    color: #4e0f0f;
+    letter-spacing: 0.04em;
   }
 
   /* Mobile */
-  @media (max-width: 480px) {
-    .rules-inner { padding: 12px; }
-    .rules-card {
-      padding: 20px 16px 24px;
-      border-radius: 14px;
+  @media (max-width: 560px) {
+    .rules-page {
+      padding: 16px 12px 40px;
     }
-    .rules-title { font-size: 20px; }
-    .rules-title small { font-size: 12px; }
-    .rules-subtitle { font-size: 13px; margin-bottom: 18px; }
-    .rule-section h2 { font-size: 16px; }
-    .rule-section p,
-    .rule-section li { font-size: 14px; line-height: 1.65; }
-    .score-table { font-size: 13px; }
+    .rules-card {
+      padding: 22px 18px 28px;
+      border-radius: 14px;
+      font-size: 14.5px;
+    }
+    .rules-title {
+      font-size: 22px;
+    }
+    .rules-title small {
+      font-size: 12px;
+    }
+    .rules-subtitle {
+      font-size: 13.5px;
+    }
+    .rules-header {
+      margin-bottom: 22px;
+      padding-bottom: 18px;
+    }
+    .rule-section h2 {
+      font-size: 16px;
+    }
+    .rule-section h2 .num {
+      width: 24px;
+      height: 24px;
+      font-size: 12px;
+    }
+    .rule-section li,
+    .rule-section p {
+      font-size: 14px;
+    }
+    .score-table {
+      font-size: 13.5px;
+    }
     .score-table th,
-    .score-table td { padding: 8px 8px; }
-    .score-table td.pts { width: 62px; font-size: 13px; }
-    .rule-note { font-size: 13px; padding: 8px 12px; }
+    .score-table td {
+      padding: 10px 10px;
+    }
+    .score-table td.pts {
+      width: 68px;
+      font-size: 15px;
+    }
+    .rule-note {
+      font-size: 13px;
+      padding: 10px 12px;
+    }
   }
 </style>
 </head>
 <body class="landing-body">
 
-<main class="landing">
-  <div class="landing-inner rules-inner">
+<main class="rules-page">
+  <div class="rules-container">
 
-    <a href="index.html" class="back-link">← Kembali</a>
+    <a href="index.html" class="rules-back">← Kembali</a>
 
     <article class="rules-card">
 
-      <h1 class="rules-title">Aturan Bermain<small>漢字かるた</small></h1>
-      <p class="rules-subtitle">
-        Pelajari cara main, sistem skor, dan aturan anti-cheat sebelum bertanding.
-      </p>
+      <header class="rules-header">
+        <h1 class="rules-title">Aturan Bermain<small>漢字かるた</small></h1>
+        <p class="rules-subtitle">
+          Pelajari cara main, sistem skor, dan aturan anti-cheat sebelum bertanding.
+        </p>
+      </header>
 
       <!-- ============ 1. TUJUAN ============ -->
       <section class="rule-section">
-        <h2>1. Tujuan</h2>
+        <h2><span class="num">1</span>Tujuan</h2>
         <p>
           Cocokkan arti kata dengan kanji yang tepat secepat mungkin.
           Setiap ronde menampilkan satu prompt arti; pemain memilih
@@ -212,7 +319,7 @@
 
       <!-- ============ 2. MODE SOLO ============ -->
       <section class="rule-section">
-        <h2>2. Mode Solo</h2>
+        <h2><span class="num">2</span>Mode Solo</h2>
         <p>
           1 pemain vs 3 bot. Bot punya skill acak 0.55–0.9 dan waktu
           reaksi 20–25 detik. Skor dihitung dari kecepatan &amp; ketepatan.
@@ -221,7 +328,7 @@
 
       <!-- ============ 3. MODE MULTIPLAYER ============ -->
       <section class="rule-section">
-        <h2>3. Mode Multiplayer</h2>
+        <h2><span class="num">3</span>Mode Multiplayer</h2>
         <ul>
           <li>Setiap ronde berlangsung <strong>15 detik</strong>.</li>
           <li>
@@ -252,7 +359,7 @@
 
       <!-- ============ 4. SISTEM SKOR ============ -->
       <section class="rule-section">
-        <h2>4. Sistem Skor</h2>
+        <h2><span class="num">4</span>Sistem Skor</h2>
         <table class="score-table">
           <thead>
             <tr>
@@ -287,7 +394,7 @@
 
       <!-- ============ 5. ANTI-CHEAT ============ -->
       <section class="rule-section">
-        <h2>5. Anti-Cheat</h2>
+        <h2><span class="num">5</span>Anti-Cheat</h2>
         <ul>
           <li>
             Sistem menandai aktivitas mencurigakan selama ronde berlangsung:
@@ -312,7 +419,7 @@
 
       <!-- ============ 6. TIPS ============ -->
       <section class="rule-section">
-        <h2>6. Tips</h2>
+        <h2><span class="num">6</span>Tips</h2>
         <ul>
           <li>Baca prompt dengan teliti sebelum mengklik.</li>
           <li>
@@ -329,7 +436,6 @@
         </ul>
       </section>
 
-      <!-- ============ FOOTER ============ -->
       <p class="rules-footer">Selamat bermain — 頑張って！</p>
 
     </article>
