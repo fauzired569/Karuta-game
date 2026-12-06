@@ -6,23 +6,20 @@
 // Skor: benar pertama +2, benar berikutnya +1, salah −2, tidak menjawab −1.
 // Skor boleh negatif — JANGAN clamp ke 0.
 //
+// FIX CRITICAL (v3):
+//   [F1] Semua pengecekan `endedAt` diubah dari strict (`=== null` / `!== null`)
+//        ke loose (`== null` / `!= null`). Firebase RTDB mengubah `null` yang
+//        ditulis via update() menjadi `undefined` saat dibaca kembali.
+//        Dengan strict equality, `undefined !== null` bernilai true → ronde
+//        dianggap selesai padahal baru mulai. Loose equality memperlakukan
+//        `null` dan `undefined` sama. 11 lokasi diperbaiki.
+//
 // REVISI OPSI B + JUMLAH RONDE:
 //   [B1] Jumlah ronde ditentukan wasit (default 20, min 1, max 50).
-//        Disimpan di meta/maxRounds. Game berakhir saat maxRounds tercapai
-//        ATAU pool kanji habis (remaining < MIN_POOL).
-//   [B2] hostState.usedTargets (Set terpisah) menyimpan kanji yang PERNAH
-//        jadi soal. hostRenderPicker() memakai set ini → picker konsisten.
-//        hostState.used tetap dipakai untuk cek ketersediaan pool & durasi.
-//   [B3] hostStatus menampilkan "Ronde X / Y — menunggu jawaban…".
-//   [B4] Player badge menampilkan "Ronde X / Y" di samping angka menjawab.
-//   [B5] Estimasi durasi live di layar setup host (computeRoundEstimates).
-//
-// REVISI (integrasi dengan host.html baru):
-//   [R1] hostRenderRemainTag juga update #hostRoundTimer.
-//   [R2] updateHostAnswerBadge mendukung span bersarang.
-//   [R3] updatePlayerAnswerBadge mendukung span bersarang + Ronde X/Y.
-//   [R4] hostRenderRoundResult mengisi elemen spesifik + hostHideRoundResult().
-//   [R5] startPlayerCountdown juga update #playerRemainTag.
+//   [B2] hostState.usedTargets terpisah dari hostState.used untuk picker.
+//   [B3] hostStatus menampilkan "Ronde X / Y".
+//   [B4] Player badge menampilkan "Ronde X / Y".
+//   [B5] Estimasi durasi live di setup host.
 
 import { firebaseConfig } from './firebase-config.js';
 import { KANJI, STRUCTURE } from './data.js';
@@ -44,7 +41,7 @@ import {
 const MAX_PLAYERS        = 15;
 const FIELD_SIZE         = 20;
 const MIN_POOL           = 8;
-const DEFAULT_MAX_ROUNDS = 20;           // fallback jika host tidak set
+const DEFAULT_MAX_ROUNDS = 20;
 const MIN_ROUNDS         = 1;
 const MAX_ROUNDS_LIMIT   = 50;
 const ROUND_TIMEOUT_MS   = 15000;
@@ -196,7 +193,7 @@ function sleep(ms) {
 }
 
 // =========================================================
-// Estimasi durasi permainan  [B5]
+// Estimasi durasi permainan
 // =========================================================
 function formatDuration(seconds) {
   seconds = Math.max(0, Math.round(seconds));
@@ -208,12 +205,10 @@ function formatDuration(seconds) {
 }
 
 function computeRoundEstimates(n) {
-  // Setiap ronde: 15 dtk jawab + 0.5 dtk grace.
-  // Antar ronde: 2.5 dtk jeda (kecuali ronde terakhir).
-  const answerSec = ROUND_TIMEOUT_MS / 1000;   // 15
-  const graceSec  = ROUND_GRACE_MS   / 1000;   // 0.5
-  const nextSec   = NEXT_ROUND_DELAY / 1000;   // 2.5
-  const fastSec   = 3;                          // asumsi jawab cepat
+  const answerSec = ROUND_TIMEOUT_MS / 1000;
+  const graceSec  = ROUND_GRACE_MS   / 1000;
+  const nextSec   = NEXT_ROUND_DELAY / 1000;
+  const fastSec   = 3;
   const minSec = n * fastSec   + Math.max(0, n - 1) * nextSec + n * graceSec;
   const maxSec = n * answerSec + Math.max(0, n - 1) * nextSec + n * graceSec;
   return { minSec, maxSec };
@@ -315,7 +310,7 @@ function highlightCorrectCard(fieldEl, targetCardId) {
 let playerState = {
   code: null, uid: null, name: '', isHost: false,
   currentRound: null, players: {}, settings: null,
-  maxRounds: DEFAULT_MAX_ROUNDS,                 // [B4]
+  maxRounds: DEFAULT_MAX_ROUNDS,
   lastRoundNumber: 0, lastCardsKey: null, clickedThisRound: false,
   currentScreen: null, metaStatus: 'lobby',
   picks: {},
@@ -373,10 +368,10 @@ async function reportPlayerFlag(type, extra = {}) {
 // =========================================================
 let hostState = {
   code: null, uid: null, pool: [],
-  used: new Set(),                  // semua kanji yang pernah muncul (target + distractor)
-  usedTargets: new Set(),           // [B2] hanya kanji yang pernah jadi soal
+  used: new Set(),
+  usedTargets: new Set(),
   roundNumber: 0,
-  maxRounds: DEFAULT_MAX_ROUNDS,    // [B1] batas ronde dari wasit
+  maxRounds: DEFAULT_MAX_ROUNDS,
   roundTimer: null, countdownTimer: null,
   unsubPlayers: null, unsubRound: null, unsubMeta: null, unsubFlags: null,
   flags: {}, playersCache: {}, processedRounds: new Set(),
@@ -399,7 +394,7 @@ function hostCleanup() {
   hostState.used = new Set();
   hostState.usedTargets = new Set();
   hostState.roundNumber = 0;
-  hostState.maxRounds = DEFAULT_MAX_ROUNDS;      // [B1] reset
+  hostState.maxRounds = DEFAULT_MAX_ROUNDS;
   hostState.roundTimer = null;
   hostState.countdownTimer = null;
   hostState.unsubPlayers = null; hostState.unsubRound = null;
@@ -528,7 +523,7 @@ function hostUpdatePool() {
 }
 
 // =========================================================
-// HOST — Create Room  [B1]
+// HOST — Create Room
 // =========================================================
 async function hostCreateRoom(poolIds, maxPlayers = 8, maxRounds = DEFAULT_MAX_ROUNDS) {
   await signIn();
@@ -557,7 +552,7 @@ async function hostCreateRoom(poolIds, maxPlayers = 8, maxRounds = DEFAULT_MAX_R
       createdAt: Date.now(),
       fieldSize: FIELD_SIZE,
       maxPlayers: safeMaxPlayers,
-      maxRounds: safeMaxRounds,                    // [B1]
+      maxRounds: safeMaxRounds,
       status: 'lobby',
     },
     settings: { pool: poolIds.slice() },
@@ -576,7 +571,7 @@ async function hostCreateRoom(poolIds, maxPlayers = 8, maxRounds = DEFAULT_MAX_R
   hostState.used = new Set();
   hostState.usedTargets = new Set();
   hostState.roundNumber = 0;
-  hostState.maxRounds = safeMaxRounds;             // [B1]
+  hostState.maxRounds = safeMaxRounds;
   hostState.maxPlayers = safeMaxPlayers;
   hostState.metaStatus = 'lobby';
   hostState.finished = false;
@@ -692,14 +687,16 @@ function hostWatchRound() {
       startHostCountdown();
     }
 
-    if (round.endedAt !== null) {
+    // [F1] Loose equality: undefined dari Firebase == null
+    if (round.endedAt != null) {
       stopHostCountdown();
       hostRenderRemainTag(0);
     }
 
     // Early-end: semua pemain sudah menjawab
+    // [F1] Loose equality
     if (!hostState.roundEnded
-        && round.endedAt === null
+        && round.endedAt == null
         && (round.totalPlayers || 0) > 0
         && (round.answerCount || 0) >= (round.totalPlayers || 0)) {
       endRound(round.number);
@@ -799,7 +796,8 @@ function updateHostAnswerBadge(round) {
 function updateFinishButton() {
   const btn = document.getElementById('btnFinishGame');
   if (!btn) return;
-  const active = hostState.currentRound && hostState.currentRound.endedAt === null;
+  // [F1] Loose equality
+  const active = hostState.currentRound && hostState.currentRound.endedAt == null;
   btn.textContent = active ? '⏹ Akhiri Ronde' : '🏁 Akhiri Game';
 }
 
@@ -870,7 +868,8 @@ function hostRenderResult() {
 function startHostCountdown() {
   stopHostCountdown();
   const r = hostState.currentRound;
-  if (!r || r.endedAt !== null) return;
+  // [F1] Loose equality
+  if (!r || r.endedAt != null) return;
   const tick = () => {
     const elapsed = Date.now() - r.startedAt;
     const remainingSec = Math.max(0, Math.ceil((ROUND_TIMEOUT_MS - elapsed) / 1000));
@@ -905,7 +904,6 @@ async function hostStartGame() {
     return;
   }
 
-  // Sinkronkan maxRounds dari meta jika host refresh
   try {
     const metaSnap = await get(ref(db, `rooms/${hostState.code}/meta`));
     const meta = metaSnap.val() || {};
@@ -951,7 +949,6 @@ async function hostStartGame() {
 async function startRound(n) {
   if (!hostState.code || hostState.finished) return;
 
-  // [B1] Guard: jangan pernah memulai ronde melebihi batas yang ditentukan wasit
   const maxRounds = hostState.maxRounds || DEFAULT_MAX_ROUNDS;
   if (n > maxRounds) {
     console.info(`[host] startRound(${n}) melebihi maxRounds (${maxRounds}) — mengakhiri.`);
@@ -986,7 +983,6 @@ async function startRound(n) {
     cards[id] = { kanji: k.kanji, meaning: k.meaning || '' };
   }
 
-  // Snapshot pemain untuk ronde ini — mid-round joiners TIDAK dihitung.
   const playersNow = hostState.playersCache || {};
   const roundPlayers = {};
   let totalPlayers = 0;
@@ -1047,7 +1043,8 @@ async function endRound(roundNumber) {
 
   const round = hostState.currentRound;
   if (!round || round.number !== roundNumber) return;
-  if (round.endedAt !== null) return;
+  // [F1] Loose equality
+  if (round.endedAt != null) return;
 
   hostState.roundEnded = true;
   if (hostState.roundTimer) { clearTimeout(hostState.roundTimer); hostState.roundTimer = null; }
@@ -1074,8 +1071,10 @@ async function endRound(roundNumber) {
   } catch (e) { console.warn('[host] read picks/players gagal:', e); }
 
   // Terapkan −1 untuk pemain tanpa pick di ronde ini.
+  // Pemain yang join di tengah ronde (tidak ada di roundPlayers) dikecualikan.
   for (const [uid, p] of Object.entries(players)) {
     if (p.isHost) continue;
+    if (round.roundPlayers && !round.roundPlayers[uid]) continue;
     const pick = picks?.[uid]?.[roundNumber];
     if (!pick) {
       await addScore(code, uid, ROUND_ANSWER_POINTS.TIMEOUT);
@@ -1098,7 +1097,6 @@ async function endRound(roundNumber) {
 
   if (hostState.finished) return;
 
-  // [B1] Batas ronde tercapai — akhiri game
   const maxRounds = hostState.maxRounds || DEFAULT_MAX_ROUNDS;
   if (roundNumber >= maxRounds) {
     console.info(`[host] batas ronde (${maxRounds}) tercapai — mengakhiri permainan.`);
@@ -1201,7 +1199,8 @@ async function finishGame() {
 async function handleFinishClick() {
   if (!hostState.code) return;
   const round = hostState.currentRound;
-  if (round && round.endedAt === null) {
+  // [F1] Loose equality
+  if (round && round.endedAt == null) {
     hostState.forceFinish = true;
     await endRound(round.number);
   } else {
@@ -1324,7 +1323,7 @@ async function playerJoinRoom(rawCode, rawName) {
   playerState.metaStatus = meta.status;
   playerState.maxRounds = typeof meta.maxRounds === 'number'
     ? Math.max(MIN_ROUNDS, Math.min(MAX_ROUNDS_LIMIT, meta.maxRounds))
-    : DEFAULT_MAX_ROUNDS;                                              // [B4]
+    : DEFAULT_MAX_ROUNDS;
   playerState.lastRoundNumber = 0;
   playerState.lastCardsKey = null;
   playerState.clickedThisRound = false;
@@ -1345,9 +1344,10 @@ async function playerJoinRoom(rawCode, rawName) {
     playerState.antiCheat = createAntiCheat({
       onFlag: (type, extra) => reportPlayerFlag(type, extra),
       getContext: () => ({ code: playerState.code, round: playerState.currentRound?.number }),
+      // [F1] Loose equality
       isRoundActive: () => {
         const r = playerState.currentRound;
-        return !!(r && r.endedAt === null && Date.now() < r.startedAt + ROUND_TIMEOUT_MS);
+        return !!(r && r.endedAt == null && Date.now() < r.startedAt + ROUND_TIMEOUT_MS);
       },
     });
     playerState.antiCheat.start();
@@ -1369,7 +1369,6 @@ function playerWatchRoom() {
     if (!meta) { toast('Room dibubarkan.'); playerLeave(); return; }
     const prev = playerState.metaStatus;
     playerState.metaStatus = meta.status;
-    // [B4] sinkronkan maxRounds
     playerState.maxRounds = typeof meta.maxRounds === 'number'
       ? Math.max(MIN_ROUNDS, Math.min(MAX_ROUNDS_LIMIT, meta.maxRounds))
       : DEFAULT_MAX_ROUNDS;
@@ -1424,7 +1423,8 @@ function playerWatchRoom() {
       playerRenderGame();
     }
 
-    if (round.endedAt === null) {
+    // [F1] Loose equality
+    if (round.endedAt == null) {
       startPlayerCountdown();
     } else {
       stopPlayerCountdown();
@@ -1548,7 +1548,8 @@ function playerRenderGame() {
     lockField(fieldEl, pick);
   }
 
-  if (round.endedAt !== null) {
+  // [F1] Loose equality
+  if (round.endedAt != null) {
     highlightCorrectCard(fieldEl, round.targetCardId);
   }
 }
@@ -1577,7 +1578,6 @@ function playerRenderResult() {
   }).join('');
 }
 
-// [B4] Tampilkan "Ronde X / Y" di samping angka menjawab.
 function updatePlayerAnswerBadge(round) {
   const container = document.getElementById('playerAnswerBadge');
   if (!container) return;
@@ -1624,7 +1624,8 @@ function updatePlayerAnswerBadge(round) {
 function startPlayerCountdown() {
   stopPlayerCountdown();
   const r = playerState.currentRound;
-  if (!r || r.endedAt !== null) return;
+  // [F1] Loose equality
+  if (!r || r.endedAt != null) return;
   const tick = () => {
     const elapsed = Date.now() - r.startedAt;
     const remainingSec = Math.max(0, Math.ceil((ROUND_TIMEOUT_MS - elapsed) / 1000));
@@ -1683,7 +1684,8 @@ async function handleCardClick(btn) {
   const code = playerState.code;
   if (!cardId || !round || !code) return;
 
-  if (round.endedAt !== null) {
+  // [F1] Loose equality
+  if (round.endedAt != null) {
     toast('Terlambat — ronde sudah berakhir.', 'warn');
     return;
   }
@@ -1793,7 +1795,7 @@ function hostWireSetupControls() {
   const btnNone        = document.getElementById('btnNone');
   const btnCreate      = document.getElementById('btnCreateRoom');
   const maxInput       = document.getElementById('maxPlayersInput');
-  const maxRoundsInput = document.getElementById('maxRoundsInput');   // [B5]
+  const maxRoundsInput = document.getElementById('maxRoundsInput');
 
   if (btnAll) btnAll.onclick = () => {
     document.querySelectorAll('#bookList input[type="checkbox"]').forEach(c => { c.checked = true; });
@@ -1853,7 +1855,6 @@ function hostWireSetupControls() {
     document.getElementById('reviewDialog')?.close();
   });
 
-  // [B5] Wire input jumlah ronde + render estimasi awal
   if (maxRoundsInput) {
     maxRoundsInput.addEventListener('input', updateRoundsEstimate);
     maxRoundsInput.addEventListener('change', updateRoundsEstimate);
