@@ -26,6 +26,10 @@
             ".write": "auth != null && !data.exists()",
             ".validate": "newData.isNumber() && newData.val() >= 2 && newData.val() <= 15"
           },
+          "maxRounds": {
+            ".write": "auth != null && !data.exists()",
+            ".validate": "newData.isNumber() && newData.val() >= 1 && newData.val() <= 50"
+          },
           "status": {
             ".write": "auth != null && auth.uid === root.child('rooms').child($code).child('meta').child('hostUid').val()",
             ".validate": "newData.isString() && (newData.val() === 'lobby' || newData.val() === 'playing' || newData.val() === 'finished')"
@@ -67,11 +71,6 @@
               ".validate": "newData.isNumber()"
             }
           }
-        },
-
-        "targetId": {
-          ".read": "auth != null && auth.uid === root.child('rooms').child($code).child('meta').child('hostUid').val()",
-          ".write": "auth != null && auth.uid === root.child('rooms').child($code).child('meta').child('hostUid').val()"
         },
 
         "currentRound": {
@@ -122,6 +121,7 @@
         },
 
         "picks": {
+          ".read": "auth != null && auth.uid === root.child('rooms').child($code).child('meta').child('hostUid').val()",
           ".write": "auth != null && auth.uid === root.child('rooms').child($code).child('meta').child('hostUid').val()",
 
           "$uid": {
